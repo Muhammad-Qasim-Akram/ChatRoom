@@ -505,6 +505,10 @@ namespace ChatRoom.Api.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
+                    b.Property<long?>("ActorId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("actor_id");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
@@ -515,15 +519,23 @@ namespace ChatRoom.Api.Migrations
 
                     b.Property<string>("NotifType")
                         .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
                         .HasColumnName("notif_type");
+
+                    b.Property<string>("Payload")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("payload");
 
                     b.Property<string>("Preview")
                         .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)")
                         .HasColumnName("preview");
+
+                    b.Property<DateTime?>("ReadAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("read_at");
 
                     b.Property<long>("RecipientId")
                         .HasColumnType("bigint")
@@ -537,13 +549,25 @@ namespace ChatRoom.Api.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("sender_id");
 
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasDefaultValue("message")
+                        .HasColumnName("type");
+
                     b.HasKey("Id");
 
-                    b.HasIndex("RecipientId");
+                    b.HasIndex("ActorId");
 
                     b.HasIndex("RoomId");
 
                     b.HasIndex("SenderId");
+
+                    b.HasIndex("RecipientId", "CreatedAt");
+
+                    b.HasIndex("RecipientId", "Type", "IsRead");
 
                     b.ToTable("chat_notification", (string)null);
                 });
@@ -785,6 +809,10 @@ namespace ChatRoom.Api.Migrations
                     b.Property<long?>("LastReadMessageId")
                         .HasColumnType("bigint")
                         .HasColumnName("last_read_message_id");
+
+                    b.Property<DateTime?>("MutedUntil")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("muted_until");
 
                     b.Property<string>("Role")
                         .IsRequired()
@@ -1349,6 +1377,11 @@ namespace ChatRoom.Api.Migrations
 
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.Notification", b =>
                 {
+                    b.HasOne("ChatRoom.Api.Data.Entities.User", "Actor")
+                        .WithMany()
+                        .HasForeignKey("ActorId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("ChatRoom.Api.Data.Entities.User", "Recipient")
                         .WithMany("Notifications")
                         .HasForeignKey("RecipientId")
@@ -1365,6 +1398,8 @@ namespace ChatRoom.Api.Migrations
                         .HasForeignKey("SenderId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("Actor");
 
                     b.Navigation("Recipient");
 

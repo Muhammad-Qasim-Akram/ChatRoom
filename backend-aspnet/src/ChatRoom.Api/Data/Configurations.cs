@@ -150,6 +150,7 @@ public class RoomMemberConfiguration : IEntityTypeConfiguration<RoomMember>
         b.Property(rm => rm.Role).HasColumnName("role").HasMaxLength(20).HasDefaultValue("member");
         b.Property(rm => rm.JoinedAt).HasColumnName("joined_at");
         b.Property(rm => rm.LastReadMessageId).HasColumnName("last_read_message_id");
+        b.Property(rm => rm.MutedUntil).HasColumnName("muted_until");
 
         b.HasOne(rm => rm.Room)
             .WithMany(r => r.RoomMembers)
@@ -312,11 +313,22 @@ public class NotificationConfiguration : IEntityTypeConfiguration<Notification>
         b.Property(n => n.Id).HasColumnName("id").ValueGeneratedOnAdd();
         b.Property(n => n.RecipientId).HasColumnName("recipient_id");
         b.Property(n => n.SenderId).HasColumnName("sender_id");
-        b.Property(n => n.NotifType).HasColumnName("notif_type").HasMaxLength(20);
+        b.Property(n => n.NotifType).HasColumnName("notif_type").HasMaxLength(30);
+        // Phase 3C: canonical type + jsonb payload + actor + read_at (kept in sync
+        // with is_read by NotificationsService; backfilled in the migration).
+        b.Property(n => n.Type).HasColumnName("type").HasMaxLength(30).HasDefaultValue("message");
+        b.Property(n => n.Payload).HasColumnName("payload").HasColumnType("jsonb");
+        b.Property(n => n.ActorId).HasColumnName("actor_id");
+        b.Property(n => n.ReadAt).HasColumnName("read_at");
         b.Property(n => n.Preview).HasColumnName("preview").HasMaxLength(200);
         b.Property(n => n.RoomId).HasColumnName("room_id");
         b.Property(n => n.IsRead).HasColumnName("is_read");
         b.Property(n => n.CreatedAt).HasColumnName("created_at");
+
+        b.HasOne(n => n.Actor)
+            .WithMany()
+            .HasForeignKey(n => n.ActorId)
+            .OnDelete(DeleteBehavior.SetNull);
 
         b.HasOne(n => n.Recipient)
             .WithMany(u => u.Notifications)
@@ -333,6 +345,9 @@ public class NotificationConfiguration : IEntityTypeConfiguration<Notification>
             .WithMany(r => r.Notifications)
             .HasForeignKey(n => n.RoomId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        b.HasIndex(n => new { n.RecipientId, n.CreatedAt });
+        b.HasIndex(n => new { n.RecipientId, n.Type, n.IsRead });
     }
 }
 

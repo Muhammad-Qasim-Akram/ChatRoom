@@ -17,6 +17,10 @@ public class RoomMember
     // Nullable: null means user has read nothing (or room has no messages)
     public long? LastReadMessageId { get; set; }
 
+    // Phase 3C: per-room notification mute (null = not muted). Expired mutes are
+    // treated as unmuted everywhere; they are cleared lazily on access.
+    public DateTime? MutedUntil { get; set; }
+
     // Navigation properties
     public Room Room { get; set; } = null!;
     public User User { get; set; } = null!;
