@@ -184,6 +184,13 @@ public class MessageConfiguration : IEntityTypeConfiguration<Message>
         b.HasIndex(m => new { m.RoomId, m.Id }).HasDatabaseName("IX_chat_message_room_id_id");
         b.HasIndex(m => new { m.RoomId, m.Timestamp }).HasDatabaseName("IX_chat_message_room_id_timestamp");
 
+        // Phase 2: idempotent sends. Partial unique index (room, sender, client_msg_id).
+        b.Property(m => m.ClientMsgId).HasColumnName("client_msg_id").HasMaxLength(64);
+        b.HasIndex(m => new { m.RoomId, m.SenderId, m.ClientMsgId })
+            .IsUnique()
+            .HasFilter("\"client_msg_id\" IS NOT NULL")
+            .HasDatabaseName("uq_chat_message_room_sender_client_msg_id");
+
         b.HasOne(m => m.Room)
             .WithMany(r => r.Messages)
             .HasForeignKey(m => m.RoomId)
@@ -513,5 +520,72 @@ public class PasswordResetRequestConfiguration : IEntityTypeConfiguration<Passwo
 
         b.HasIndex(p => new { p.EmailNormalized, p.CreatedAt });
         b.HasIndex(p => new { p.Ip, p.CreatedAt });
+    }
+}
+
+// Phase 3A: message_requests table; one pending request per ordered pair.
+public class MessageRequestConfiguration : IEntityTypeConfiguration<MessageRequest>
+{
+    public void Configure(EntityTypeBuilder<MessageRequest> b)
+    {
+        b.ToTable("message_requests");
+        b.HasKey(r => r.Id);
+        b.Property(r => r.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(r => r.FromUserId).HasColumnName("from_user_id");
+        b.Property(r => r.ToUserId).HasColumnName("to_user_id");
+        b.Property(r => r.Status).HasColumnName("status").HasMaxLength(20).HasDefaultValue("pending");
+        b.Property(r => r.FirstMessage).HasColumnName("first_message").HasMaxLength(300);
+        b.Property(r => r.CreatedAt).HasColumnName("created_at");
+        b.Property(r => r.ExpiresAt).HasColumnName("expires_at");
+        b.Property(r => r.RespondedAt).HasColumnName("responded_at");
+
+        b.HasOne(r => r.FromUser).WithMany().HasForeignKey(r => r.FromUserId).OnDelete(DeleteBehavior.Cascade);
+        b.HasOne(r => r.ToUser).WithMany().HasForeignKey(r => r.ToUserId).OnDelete(DeleteBehavior.Cascade);
+
+        b.HasIndex(r => new { r.FromUserId, r.ToUserId })
+            .IsUnique()
+            .HasFilter("status = 'pending'")
+            .HasDatabaseName("uq_message_requests_pending_pair");
+        b.HasIndex(r => new { r.ToUserId, r.Status });
+        b.HasIndex(r => r.ExpiresAt);
+    }
+}
+
+// Phase 3B: user_blocks + reports tables.
+public class UserBlockConfiguration : IEntityTypeConfiguration<UserBlock>
+{
+    public void Configure(EntityTypeBuilder<UserBlock> b)
+    {
+        b.ToTable("user_blocks");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(x => x.BlockerId).HasColumnName("blocker_id");
+        b.Property(x => x.BlockedId).HasColumnName("blocked_id");
+        b.Property(x => x.CreatedAt).HasColumnName("created_at");
+
+        b.HasOne(x => x.Blocker).WithMany().HasForeignKey(x => x.BlockerId).OnDelete(DeleteBehavior.Cascade);
+        b.HasOne(x => x.Blocked).WithMany().HasForeignKey(x => x.BlockedId).OnDelete(DeleteBehavior.Cascade);
+        b.HasIndex(x => new { x.BlockerId, x.BlockedId }).IsUnique().HasDatabaseName("uq_user_blocks_pair");
+    }
+}
+
+public class ReportConfiguration : IEntityTypeConfiguration<Report>
+{
+    public void Configure(EntityTypeBuilder<Report> b)
+    {
+        b.ToTable("reports");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(x => x.ReporterId).HasColumnName("reporter_id");
+        b.Property(x => x.TargetUserId).HasColumnName("target_user_id");
+        b.Property(x => x.Reason).HasColumnName("reason").HasMaxLength(30);
+        b.Property(x => x.Details).HasColumnName("details").HasMaxLength(500);
+        b.Property(x => x.MessageId).HasColumnName("message_id");
+        b.Property(x => x.CreatedAt).HasColumnName("created_at");
+
+        b.HasOne(x => x.Reporter).WithMany().HasForeignKey(x => x.ReporterId).OnDelete(DeleteBehavior.Cascade);
+        b.HasOne(x => x.TargetUser).WithMany().HasForeignKey(x => x.TargetUserId).OnDelete(DeleteBehavior.Cascade);
+        b.HasOne(x => x.Message).WithMany().HasForeignKey(x => x.MessageId).OnDelete(DeleteBehavior.SetNull);
+        b.HasIndex(x => new { x.ReporterId, x.CreatedAt });
     }
 }

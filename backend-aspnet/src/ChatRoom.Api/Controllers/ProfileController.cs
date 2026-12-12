@@ -3,6 +3,7 @@ using ChatRoom.Api.Dtos;
 using ChatRoom.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace ChatRoom.Api.Controllers;
 
@@ -42,6 +43,7 @@ public class ProfileController : ControllerBase
 
     // Legacy endpoints (kept for backward compatibility)
     [HttpGet("{username}")]
+    [EnableRateLimiting("chat_profile")]
     public async Task<ActionResult<UserProfileDto>> Get(string username, CancellationToken ct)
     {
         var dto = await _profile.GetAsync(username, UserId(User), ct);

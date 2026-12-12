@@ -85,6 +85,13 @@ builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection("Auth")
 builder.Services.Configure<SignupOptions>(builder.Configuration.GetSection("Signup"));
 builder.Services.Configure<PasswordResetOptions>(builder.Configuration.GetSection("PasswordReset"));
 builder.Services.Configure<RoomsOptions>(builder.Configuration.GetSection("Rooms"));
+builder.Services.Configure<MessagesOptions>(builder.Configuration.GetSection("Messages"));
+builder.Services.Configure<ReactionsOptions>(builder.Configuration.GetSection("Reactions"));
+builder.Services.Configure<WebSocketsOptions>(builder.Configuration.GetSection("WebSockets"));
+builder.Services.Configure<RequestsOptions>(builder.Configuration.GetSection("Requests"));
+builder.Services.Configure<ReportsOptions>(builder.Configuration.GetSection("Reports"));
+builder.Services.AddSingleton<IWsTicketService>(sp =>
+    new InMemoryWsTicketService(sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<WebSocketsOptions>>().Value));
 
 // Email options
 builder.Services.Configure<EmailOptions>(builder.Configuration.GetSection("Email"));
@@ -232,6 +239,51 @@ builder.Services.AddRateLimiter(options =>
         QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
         QueueLimit = 0,
     }));
+    // Phase 1 hardening item 3: user search / room member search / profile lookup.
+    options.AddPolicy("chat_search", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = roomsOptions.Search.PermitLimit,
+        Window = TimeSpan.FromSeconds(roomsOptions.Search.WindowSeconds),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
+    options.AddPolicy("chat_profile", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = roomsOptions.Profile.PermitLimit,
+        Window = TimeSpan.FromSeconds(roomsOptions.Profile.WindowSeconds),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
+    // Phase 2: ticket issuance (per user) and presence lookups (per user).
+    options.AddPolicy("ws_ticket", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = 30,
+        Window = TimeSpan.FromSeconds(60),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
+    options.AddPolicy("chat_presence", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = roomsOptions.Profile.PermitLimit,
+        Window = TimeSpan.FromSeconds(roomsOptions.Profile.WindowSeconds),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
+    // Phase 3: requests/blocks/reports per-user limits.
+    options.AddPolicy("chat_requests", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = 30,
+        Window = TimeSpan.FromSeconds(60),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
+    options.AddPolicy("chat_blocks", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = 30,
+        Window = TimeSpan.FromSeconds(60),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
 });
 
 // Forwarded headers for correct client IP behind reverse proxy
@@ -286,6 +338,8 @@ builder.Services.AddScoped<IRoomAccessService, RoomAccessService>(); // single v
 builder.Services.AddScoped<IRoomsService, RoomsService>();
 builder.Services.AddScoped<IMessagesService, MessagesService>();
 builder.Services.AddScoped<IReactionsService, ReactionsService>();
+builder.Services.AddScoped<IMessageRequestsService, MessageRequestsService>();
+builder.Services.AddScoped<IBlocksService, BlocksService>();
 builder.Services.AddScoped<INotificationsService, NotificationsService>();
 builder.Services.AddScoped<IProfileService, ProfileService>();
 builder.Services.AddScoped<ISettingsService, SettingsService>();
@@ -294,6 +348,8 @@ builder.Services.Configure<CallsOptions>(builder.Configuration.GetSection("Calls
 builder.Services.Configure<LiveKitOptions>(builder.Configuration.GetSection("LiveKit"));
 builder.Services.AddSingleton<ICallProvider, LiveKitCallProvider>();
 builder.Services.AddSingleton<ICallInviteRateLimiter, InMemoryCallInviteRateLimiter>();
+builder.Services.AddSingleton<MessageSendRateLimiter>(sp =>
+    new MessageSendRateLimiter(sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<MessagesOptions>>().Value));
 builder.Services.AddScoped<ICallsService, CallsService>();
 
 // Realtime: swappable connection manager (raw WebSocket now, SignalR later) + per-request service.

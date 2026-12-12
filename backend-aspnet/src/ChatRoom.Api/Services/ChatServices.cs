@@ -139,6 +139,9 @@ public interface IRoomsService
     Task<MarkReadResponseDto?> MarkReadAsync(long userId, string slug, long upToMessageId, CancellationToken ct);
     Task<DiscoverResponseDto> DiscoverAsync(long userId, string? q, string? cursor, int limit, CancellationToken ct);
     Task<RoomMembersResponseDto?> GetMembersAsync(long userId, string slug, string? cursor, int limit, CancellationToken ct);
+    // Phase 3A: create (or fetch) the direct room for a pair without the
+    // approval/block gates — used when a message request is accepted.
+    Task<RoomDto> CreateDirectBetweenAsync(long userId, long otherUserId, CancellationToken ct);
 }
 
 public class RoomsService : IRoomsService
@@ -314,6 +317,22 @@ public class RoomsService : IRoomsService
         // Exactly ONE other user => direct room (always private, exactly 2 members, one per pair).
         if (others.Count == 1)
         {
+            // Phase 3B: a blocked pair gets a silent fake success; no room is created.
+            if (await BlocksService.IsBlockedEitherWayAsync(_db, userId, others[0].Id, ct))
+            {
+                return new RoomDto
+                {
+                    Id = 0,
+                    Name = others[0].Username,
+                    Slug = "",
+                    CreatedAt = DateTime.UtcNow,
+                    Type = RoomTypes.Direct,
+                    MessageCount = 0,
+                    MembersCount = 0,
+                    Tags = new List<string>(),
+                };
+            }
+
             // Enforce message approval for direct rooms
             var canCreate = await _privacy.CanCreateDirectRoomAsync(userId, others[0].Id, ct);
             if (!canCreate)
@@ -321,12 +340,14 @@ public class RoomsService : IRoomsService
             return await CreateDirectAsync(userId, creator, others[0], ct);
         }
 
-        // Otherwise a normal room; enforce "add to groups" for each member
+        // Otherwise a normal room; enforce "add to groups" for each member.
+        // Phase 3B: blocked users are silently skipped too.
+        var blockedWithCreator = await BlocksService.BlockedWithAsync(_db, userId, ct);
         var added = new List<User>();
         var skipped = 0;
         foreach (var u in others)
         {
-            if (await _privacy.CanAddToGroupAsync(userId, u.Id, ct))
+            if (!blockedWithCreator.Contains(u.Id) && await _privacy.CanAddToGroupAsync(userId, u.Id, ct))
                 added.Add(u);
             else
                 skipped++;
@@ -452,6 +473,13 @@ public class RoomsService : IRoomsService
         return await GetDtoByIdAsync(userId, room.Id, ct);
     }
 
+    public async Task<RoomDto> CreateDirectBetweenAsync(long userId, long otherUserId, CancellationToken ct)
+    {
+        var creator = await _db.Users.FirstAsync(u => u.Id == userId, ct);
+        var other = await _db.Users.FirstAsync(u => u.Id == otherUserId, ct);
+        return await CreateDirectAsync(userId, creator, other, ct);
+    }
+
     public async Task<RoomDetailDto?> GetBySlugAsync(long userId, string slug, CancellationToken ct)
     {
         var room = await _access.GetAccessibleRoomBySlugAsync(userId, slug, ct);
@@ -554,9 +582,12 @@ public class RoomsService : IRoomsService
 
             var now = DateTime.UtcNow;
             var pending = new List<User>();
+            // Phase 3B: blocked users are silently skipped on group adds.
+            var blockedWithCreator = await BlocksService.BlockedWithAsync(_db, userId, ct);
             foreach (var u in candidates)
             {
-                if (await _privacy.CanAddToGroupAsync(userId, u.Id, ct)
+                if (!blockedWithCreator.Contains(u.Id)
+                    && await _privacy.CanAddToGroupAsync(userId, u.Id, ct)
                     && !room.RoomMembers.Any(m => m.UserId == u.Id)
                     && !pending.Any(p => p.Id == u.Id))
                 {
@@ -621,13 +652,14 @@ public class RoomsService : IRoomsService
                         preview = notification.Preview,
                         room_slug = room.Slug,
                         is_read = notification.IsRead,
-                        created_at = notification.CreatedAt.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
+                        created_at = notification.CreatedAt,
                     }
                 };
 
                 var json = System.Text.Json.JsonSerializer.Serialize(frame, new System.Text.Json.JsonSerializerOptions
                 {
-                    PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.SnakeCaseLower
+                    PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.SnakeCaseLower,
+                    Converters = { new UtcDateTimeJsonConverter() },
                 });
                 await _userConnections.SendToUserAsync(u.Id, json, ct);
             }
@@ -685,8 +717,7 @@ public class RoomsService : IRoomsService
             // Direct rooms: leaving deletes the room
             if (room.RoomType == RoomTypes.Direct)
             {
-                _db.Rooms.Remove(room);
-                await _db.SaveChangesAsync(ct);
+                await DeleteRoomWithRefCountsAsync(room, ct);
                 return true;
             }
 
@@ -709,8 +740,9 @@ public class RoomsService : IRoomsService
                     .FirstOrDefault();
                 if (successor is null)
                 {
-                    _db.Rooms.Remove(room);
-                    await _db.SaveChangesAsync(ct);
+                    // Remove the leaver's row first (still tracked on the room graph),
+                    // then delete the empty room with refcount cleanup.
+                    await DeleteRoomWithRefCountsAsync(room, ct);
                     return true;
                 }
                 successor.Role = RoomRoles.Owner;
@@ -725,7 +757,37 @@ public class RoomsService : IRoomsService
             return true;
         }
 
-        public async Task<bool> DeleteAsync(long userId, string slug, CancellationToken ct)
+        // Phase 1 item 5: deleting a room (incl. direct-on-leave) cascades its messages/
+    // attachments, so decrement stored_files.ref_count for every attachment in the
+    // room in the same transaction (orphans then fall to the 24h cleanup via
+    // zero_since). Thumbnail rows already carry zero_since and are protected by the
+    // cleanup while referenced; once attachments cascade away they are swept too.
+    private async Task DecrementRoomAttachmentRefCountsAsync(long roomId, CancellationToken ct)
+    {
+        var fileIds = await _db.MessageAttachments.AsNoTracking()
+            .Where(a => a.Message.RoomId == roomId)
+            .Select(a => a.FileId)
+            .ToListAsync(ct);
+        foreach (var fid in fileIds)
+        {
+            var floor = _db.Database.IsNpgsql() ? "GREATEST" : "MAX";
+            await _db.Database.ExecuteSqlRawAsync(
+                $"UPDATE stored_files SET ref_count = {floor}(ref_count - 1, 0), " +
+                $"zero_since = CASE WHEN {floor}(ref_count - 1, 0) = 0 THEN {{1}} ELSE NULL END WHERE id = {{0}}",
+                new object[] { fid, DateTime.UtcNow }, ct);
+        }
+    }
+
+    private async Task DeleteRoomWithRefCountsAsync(Room room, CancellationToken ct)
+    {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await DecrementRoomAttachmentRefCountsAsync(room.Id, ct);
+        _db.Rooms.Remove(room);
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+    }
+
+    public async Task<bool> DeleteAsync(long userId, string slug, CancellationToken ct)
         {
             var room = await _db.Rooms.Include(r => r.RoomMembers).FirstOrDefaultAsync(r => r.Slug == slug, ct);
             if (room is null) return false;
@@ -734,8 +796,7 @@ public class RoomsService : IRoomsService
             if (!IsOwner(room, userId))
                 throw new ApiErrorException(StatusCodes.Status403Forbidden, "only the creator can delete the room");
 
-            _db.Rooms.Remove(room);
-            await _db.SaveChangesAsync(ct);
+            await DeleteRoomWithRefCountsAsync(room, ct);
             return true;
         }
 
@@ -753,10 +814,14 @@ public class RoomsService : IRoomsService
                 .Take(20)
                 .ToListAsync(ct);
 
+            // Phase 3B: users blocked with the viewer are hidden from search entirely.
+            var blockedWithViewer = await BlocksService.BlockedWithAsync(_db, userId, ct);
+
             // Filter by privacy policy
             var results = new List<UserSearchResultDto>();
             foreach (var u in candidates)
             {
+                if (blockedWithViewer.Contains(u.Id)) continue;
                 if (await _privacy.CanFindInSearchAsync(userId, u.Id, q, ct))
                 {
                     results.Add(new UserSearchResultDto
@@ -778,7 +843,8 @@ public class RoomsService : IRoomsService
                     .Include(u => u.Profile)
                     .FirstOrDefaultAsync(u => u.Id != userId && u.Email.ToLower() == q.ToLower(), ct);
 
-                if (exactEmailUser is not null && await _privacy.CanFindInSearchAsync(userId, exactEmailUser.Id, q, ct))
+                if (exactEmailUser is not null && !blockedWithViewer.Contains(exactEmailUser.Id)
+                    && await _privacy.CanFindInSearchAsync(userId, exactEmailUser.Id, q, ct))
                 {
                     results.Add(new UserSearchResultDto
                     {
@@ -1078,7 +1144,8 @@ public class RoomsService : IRoomsService
 
         var unread = await CountUnreadAsync(room.Id, userId, member.LastReadMessageId, ct);
 
-        // Step 3 review: only broadcast when the READER allows read receipts.
+        // Phase 1 item 2: read-receipts are filtered per recipient on the receive
+        // side, in addition to the reader's send-side gate (Step 3 review item 1).
         // The read pointer/unread result above are unaffected either way.
         var sendReceipts = (await _db.UserSettings.AsNoTracking()
             .Where(s => s.UserId == userId)
@@ -1089,14 +1156,31 @@ public class RoomsService : IRoomsService
         {
             var username = await _db.Users.AsNoTracking()
                 .Where(u => u.Id == userId).Select(u => u.Username).FirstOrDefaultAsync(ct);
-            await BroadcastToRoomAsync(room.Slug, new
+
+            var memberIds = await _db.RoomMembers.AsNoTracking()
+                .Where(m => m.RoomId == room.Id).Select(m => m.UserId).ToListAsync(ct);
+            var optedOut = await _db.UserSettings.AsNoTracking()
+                .Where(s => memberIds.Contains(s.UserId) && !s.ReadReceipts)
+                .Select(s => s.UserId).ToListAsync(ct);
+            var recipients = memberIds.Except(optedOut).ToList();
+
+            if (recipients.Count > 0)
             {
-                type = "messages_read",
-                room_slug = room.Slug,
-                username,
-                up_to_message_id = member.LastReadMessageId ?? 0,
-                unread_count = unread,
-            }, ct);
+                var frame = new
+                {
+                    type = "messages_read",
+                    room_slug = room.Slug,
+                    username,
+                    up_to_message_id = member.LastReadMessageId ?? 0,
+                    unread_count = unread,
+                };
+                var json = System.Text.Json.JsonSerializer.Serialize(frame, new System.Text.Json.JsonSerializerOptions
+                {
+                    PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.SnakeCaseLower,
+                    Converters = { new UtcDateTimeJsonConverter() },
+                });
+                await _roomConnections.SendToUsersInGroupAsync($"chat_{room.Slug}", recipients, json, ct);
+            }
         }
 
         return new MarkReadResponseDto { UnreadCount = unread };
@@ -1356,6 +1440,8 @@ public class RoomsService : IRoomsService
 public interface IMessagesService
 {
     Task<List<MessageDto>> ListAsync(long userId, string slug, long? beforeId, CancellationToken ct);
+    // Phase 2: forward history pagination (?after_id=&limit=), ascending.
+    Task<(List<MessageDto> Items, bool HasMore)> ListAfterAsync(long userId, string slug, long afterId, int limit, CancellationToken ct);
     Task<(int Status, object Body)> DeleteAsync(long userId, long messageId, CancellationToken ct);
 }
 
@@ -1385,6 +1471,32 @@ public class MessagesService : IMessagesService
 
         var query = _db.Messages.AsNoTracking().Where(m => m.RoomId == room.Id);
         return await MessageQueries.ProjectAsync(_db, query, take: 30, beforeId, ct);
+    }
+
+    public async Task<(List<MessageDto> Items, bool HasMore)> ListAfterAsync(long userId, string slug, long afterId, int limit, CancellationToken ct)
+    {
+        var room = await _access.GetAccessibleRoomBySlugAsync(userId, slug, ct);
+        if (room is null)
+        {
+            var exists = await _db.Rooms.AsNoTracking().AnyAsync(r => r.Slug == slug, ct);
+            if (exists) throw new ApiErrorException(StatusCodes.Status404NotFound, "Not found.");
+            return (new List<MessageDto>(), false);
+        }
+
+        var take = Math.Clamp(limit, 1, 100);
+        var ids = await _db.Messages.AsNoTracking()
+            .Where(m => m.RoomId == room.Id && m.Id > afterId)
+            .OrderBy(m => m.Id)
+            .Select(m => m.Id)
+            .Take(take + 1)
+            .ToListAsync(ct);
+        var hasMore = ids.Count > take;
+        var pageIds = hasMore ? ids.Take(take).ToList() : ids;
+        if (pageIds.Count == 0) return (new List<MessageDto>(), false);
+
+        var query = _db.Messages.AsNoTracking().Where(m => pageIds.Contains(m.Id));
+        var items = await MessageQueries.ProjectAsync(_db, query, take: take, beforeId: null, ct);
+        return (items, hasMore);
     }
 
     public async Task<(int Status, object Body)> DeleteAsync(long userId, long messageId, CancellationToken ct)
@@ -1465,16 +1577,22 @@ public class ReactionsService : IReactionsService
 {
     private readonly AppDbContext _db;
     private readonly IRoomAccessService _access;
-    public ReactionsService(AppDbContext db, IRoomAccessService access)
+    private readonly ReactionsOptions _reactionsOptions;
+    public ReactionsService(AppDbContext db, IRoomAccessService access, IOptions<ReactionsOptions>? reactionsOptions = null)
     {
         _db = db;
         _access = access;
+        _reactionsOptions = reactionsOptions?.Value ?? new ReactionsOptions();
     }
 
     public async Task<(int Status, object Body)> ToggleAsync(long messageId, long userId, string? emoji, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(emoji))
             throw new ApiErrorException(StatusCodes.Status400BadRequest, "emoji is required");
+
+        // Phase 1 item 7: emoji allowlist.
+        if (!_reactionsOptions.Allowed.Contains(emoji))
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "emoji_not_allowed");
 
         var message = await _db.Messages.FirstOrDefaultAsync(m => m.Id == messageId, ct);
         if (message is null)
@@ -1599,7 +1717,31 @@ public class ProfileService : IProfileService
             .Include(p => p.User)
                 .ThenInclude(u => u.Settings)
             .FirstOrDefaultAsync(p => p.User.Username == username, ct);
-        return p is null ? null : Map(p, viewerId);
+        if (p is null) return null;
+
+        // Phase 1 item 1: gate the full profile. Self always sees it; others need
+        // discoverable=true, a shared direct room (contact), or any shared room.
+        // Otherwise 404 (controller). Exact-username SEARCH is unaffected and still
+        // returns the minimal {id, username, display_name, avatar} result.
+        if (viewerId is null || viewerId.Value != p.UserId)
+        {
+            var discoverable = p.User.Settings?.Discoverable ?? true;
+            if (!discoverable && viewerId is not null)
+            {
+                var targetId = p.UserId;
+                var viewer = viewerId.Value;
+                var sharesRoom = await _db.RoomMembers.AsNoTracking().AnyAsync(m =>
+                    m.UserId == viewer &&
+                    _db.RoomMembers.Any(other => other.RoomId == m.RoomId && other.UserId == targetId), ct);
+                if (!sharesRoom) return null;
+            }
+            else if (!discoverable)
+            {
+                return null;
+            }
+        }
+
+        return Map(p, viewerId);
     }
 
     public async Task<UserProfileDto?> GetMeAsync(long userId, CancellationToken ct)
@@ -1733,48 +1875,35 @@ public class ProfileService : IProfileService
                 }
             }
 
-            // Increment ref count of new avatar
-            file.RefCount++;
-            file.ZeroSince = null;
-            user.AvatarFileId = fileId;
-
-            // Generate thumbnail for avatar (async, non-blocking)
-            _ = Task.Run(async () =>
+            // Phase 1 item 4: avatars are served from a metadata-stripped copy
+            // (SkiaSharp decode/re-encode drops EXIF). The original upload is only
+            // referenced when it cannot be decoded as a static raster image.
+            var stripped = await _thumbnails.StripAsync(file.StorageKey, file.DetectedMime, ct);
+            if (stripped is not null)
             {
-                try
+                var strippedFile = new StoredFile
                 {
-                    var result = await _thumbnails.GenerateAsync(file.StorageKey, file.DetectedMime, CancellationToken.None);
-                    if (result is not null)
-                    {
-                        using var scope = _scopeFactory.CreateScope();
-                        var scopedDb = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-                        var thumbFile = new StoredFile
-                        {
-                            Sha256 = Convert.ToHexString(SHA256.HashData(result.Bytes)).ToLowerInvariant(),
-                            Size = result.Bytes.Length,
-                            DetectedMime = "image/webp",
-                            StorageKey = result.StorageKey,
-                            Status = StoredFileStatus.Verified,
-                            RefCount = 1,
-                            ZeroSince = null,
-                            CreatedAt = DateTime.UtcNow,
-                        };
-                        scopedDb.StoredFiles.Add(thumbFile);
-                        await scopedDb.SaveChangesAsync(CancellationToken.None);
-
-                        var profile = await scopedDb.UserProfiles.FirstOrDefaultAsync(p => p.UserId == userId, CancellationToken.None);
-                        if (profile is not null)
-                        {
-                            profile.AvatarUrl = result.StorageKey;
-                            await scopedDb.SaveChangesAsync(CancellationToken.None);
-                        }
-                    }
-                }
-                catch
-                {
-                    // Thumbnail generation failed, ignore
-                }
-            });
+                    Sha256 = Convert.ToHexString(SHA256.HashData(stripped.Bytes)).ToLowerInvariant(),
+                    Size = stripped.Bytes.Length,
+                    DetectedMime = "image/webp",
+                    StorageKey = stripped.StorageKey,
+                    Status = StoredFileStatus.Verified,
+                    RefCount = 1,
+                    ZeroSince = null,
+                    CreatedAt = DateTime.UtcNow,
+                };
+                _db.StoredFiles.Add(strippedFile);
+                await _db.SaveChangesAsync(ct);
+                user.AvatarFileId = strippedFile.Id;
+                p.AvatarUrl = stripped.StorageKey;
+            }
+            else
+            {
+                // Increment ref count of new avatar
+                file.RefCount++;
+                file.ZeroSince = null;
+                user.AvatarFileId = fileId;
+            }
         }
 
         // Handle legacy avatar_url (store in UserProfile)

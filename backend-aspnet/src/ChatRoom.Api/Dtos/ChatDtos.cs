@@ -148,6 +148,14 @@ public class UpdateSettingsRequest
     public string? Theme { get; set; }
 }
 
+// ---- Phase 2 presence ----
+
+public class PresenceDto
+{
+    public string Username { get; set; } = "";
+    public bool IsOnline { get; set; }
+}
+
 // ---- Step 3: Room list, read state, discover, members ----
 
 public class LastMessagePreviewDto
@@ -247,4 +255,48 @@ public class RoomMembersResponseDto
 {
     public List<RoomMemberDto> Items { get; set; } = new();
     public string? NextCursor { get; set; }
+}
+
+// ---- Phase 3A: message requests ----
+
+public class CreateMessageRequestRequest
+{
+    public string ToUsername { get; set; } = "";
+    public string? FirstMessage { get; set; }
+}
+
+public class MessageRequestDto
+{
+    public long Id { get; set; }
+    public string FromUsername { get; set; } = "";
+    public string ToUsername { get; set; } = "";
+    public string Status { get; set; } = "pending";
+    public string FirstMessage { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+    public DateTime ExpiresAt { get; set; }
+    public DateTime? RespondedAt { get; set; }
+}
+
+// ---- Phase 3B: blocks + reports ----
+
+public class BlockDto
+{
+    public string Username { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+}
+
+public class CreateReportRequest
+{
+    public string Username { get; set; } = "";
+    public string Reason { get; set; } = "";
+    public string? Details { get; set; }
+    public long? MessageId { get; set; }
+}
+
+public class ReportDto
+{
+    public long Id { get; set; }
+    public string Username { get; set; } = "";
+    public string Reason { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
 }

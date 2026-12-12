@@ -35,12 +35,47 @@ public class PasswordResetOptions
 }
 
 // Step 3 review: room capacity + per-user rate limits for join/discover/mark-read.
+// Phase 1 hardening adds Search/Profile (user search + profile lookup).
 public class RoomsOptions
 {
     public int MaxMembersPerRoom { get; set; } = 200;
     public RateLimitPolicy Join { get; set; } = new() { PermitLimit = 10, WindowSeconds = 60 };
     public RateLimitPolicy Discover { get; set; } = new() { PermitLimit = 30, WindowSeconds = 60 };
     public RateLimitPolicy MarkRead { get; set; } = new() { PermitLimit = 120, WindowSeconds = 60 };
+    public RateLimitPolicy Search { get; set; } = new() { PermitLimit = 30, WindowSeconds = 60 };
+    public RateLimitPolicy Profile { get; set; } = new() { PermitLimit = 60, WindowSeconds = 60 };
+}
+
+// Phase 1 hardening item 6: message length + per-user send rate limits (WebSocket sends).
+public class MessagesOptions
+{
+    public int MaxLength { get; set; } = 4000;
+    public int BurstPermitLimit { get; set; } = 20;
+    public int BurstWindowSeconds { get; set; } = 10;
+    public int MinutePermitLimit { get; set; } = 120;
+}
+
+// Phase 1 hardening item 7: reaction emoji allowlist (configurable; default set).
+public class ReactionsOptions
+{
+    public List<string> Allowed { get; set; } = new() { "👍", "❤️", "😂", "😮", "😢", "🔥" };
+}
+
+// Phase 3A: message-request limits. DECISION defaults: 20/day per sender,
+// 7-day decline cooldown, 30-day expiry, first message max 300 chars.
+public class RequestsOptions
+{
+    public int MaxPerDay { get; set; } = 20;
+    public int DeclineCooldownDays { get; set; } = 7;
+    public int ExpiryDays { get; set; } = 30;
+    public int FirstMessageMaxLength { get; set; } = 300;
+}
+
+// Phase 3B: report limits (10/day per reporter; details max 500 chars).
+public class ReportsOptions
+{
+    public int MaxPerDay { get; set; } = 10;
+    public int DetailsMaxLength { get; set; } = 500;
 }
 
 public class RateLimitPolicy

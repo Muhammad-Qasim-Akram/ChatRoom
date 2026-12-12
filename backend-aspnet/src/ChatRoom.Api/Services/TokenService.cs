@@ -14,7 +14,7 @@ namespace ChatRoom.Api.Services;
 
 public interface ITokenService
 {
-    string CreateAccessToken(User user);
+    string CreateAccessToken(User user, string? familyId = null);
     Task<TokenResponse> IssueRefreshAsync(User user, string? clientIp, string? userAgent, CancellationToken ct);
     Task<TokenResponse> RotateAsync(string refreshToken, string? clientIp, string? userAgent, CancellationToken ct);
     Task RevokeAsync(string refreshToken, CancellationToken ct);
@@ -47,14 +47,16 @@ public class TokenService : ITokenService
         _tokenVersionCache = tokenVersionCache;
     }
 
-    public string CreateAccessToken(User user)
+    public string CreateAccessToken(User user, string? familyId = null)
     {
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwt.SigningKey));
         var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
 
         // Claims mirror what SimpleJWT put in the token (user_id + username + jti).
-        // Added token_version (tv) claim for access token revocation (Fix 4).
-        var claims = new[]
+        // Added token_version (tv) claim for access token revocation (Fix 4) and,
+        // Phase 4, fam (refresh-token family) so sessions can be enumerated and a
+        // socket can be bound to the session that opened it.
+        var claims = new List<Claim>
         {
             new Claim(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
             new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
@@ -62,6 +64,8 @@ public class TokenService : ITokenService
             new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
             new Claim("tv", user.TokenVersion.ToString()),
         };
+        if (!string.IsNullOrEmpty(familyId))
+            claims.Add(new Claim("fam", familyId));
 
         var token = new JwtSecurityToken(
             issuer: _jwt.Issuer,
@@ -76,10 +80,11 @@ public class TokenService : ITokenService
 
     public async Task<TokenResponse> IssueRefreshAsync(User user, string? clientIp, string? userAgent, CancellationToken ct)
     {
-        var (rawToken, entity) = CreateRefreshEntity(user, familyId: Guid.NewGuid(), clientIp, userAgent);
+        var familyId = Guid.NewGuid();
+        var (rawToken, entity) = CreateRefreshEntity(user, familyId, clientIp, userAgent);
         _db.RefreshTokens.Add(entity);
         await _db.SaveChangesAsync(ct);
-        return new TokenResponse { Access = CreateAccessToken(user), Refresh = rawToken };
+        return new TokenResponse { Access = CreateAccessToken(user, familyId.ToString()), Refresh = rawToken };
     }
 
     public async Task<TokenResponse> RotateAsync(string refreshToken, string? clientIp, string? userAgent, CancellationToken ct)
@@ -114,7 +119,7 @@ public class TokenService : ITokenService
         _db.RefreshTokens.Add(newEntity);
         await _db.SaveChangesAsync(ct);
 
-        return new TokenResponse { Access = CreateAccessToken(user), Refresh = rawNew };
+        return new TokenResponse { Access = CreateAccessToken(user, stored.FamilyId.ToString()), Refresh = rawNew };
     }
 
     public async Task RevokeAsync(string refreshToken, CancellationToken ct)

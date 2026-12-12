@@ -12,6 +12,10 @@ public interface IThumbnailService
     // Returns null when the file is not a static raster image we can thumbnail
     // (svg/gif/heic/etc.) or when it exceeds the decompression-bomb limit.
     Task<ThumbnailResult?> GenerateAsync(string storageKey, string mime, CancellationToken ct);
+
+    // Phase 1 item 4: decode + re-encode at full size so EXIF/metadata is stripped
+    // (avatars). Returns null when the image cannot be decoded as a static raster.
+    Task<ThumbnailResult?> StripAsync(string storageKey, string mime, CancellationToken ct);
 }
 
 public class ThumbnailService : IThumbnailService
@@ -63,5 +67,38 @@ public class ThumbnailService : IThumbnailService
         await _storage.PutObjectAsync(key, thumbBytes, "image/webp", ct);
 
         return new ThumbnailResult(key, tw, th, thumbBytes);
+    }
+
+    public async Task<ThumbnailResult?> StripAsync(string storageKey, string mime, CancellationToken ct)
+    {
+        if (mime is not ("image/jpeg" or "image/png" or "image/webp")) return null;
+
+        byte[] bytes;
+        using (var obj = await _storage.OpenReadAsync(storageKey, ct))
+        using (var ms = new MemoryStream())
+        {
+            await obj.Stream.CopyToAsync(ms, ct);
+            bytes = ms.ToArray();
+        }
+
+        using var codec = SKCodec.Create(new SKMemoryStream(bytes));
+        if (codec is null) return null;
+
+        var w = codec.Info.Width;
+        var h = codec.Info.Height;
+        if ((long)w * h > MaxPixels) return null;
+
+        using var bitmap = SKBitmap.Decode(codec);
+        if (bitmap is null) return null;
+
+        // Re-encode from raw pixels: container metadata (EXIF, comments, XMP) is dropped.
+        using var image = SKImage.FromBitmap(bitmap);
+        using var data = image.Encode(SKEncodedImageFormat.Webp, 90);
+        var strippedBytes = data.ToArray();
+
+        var key = "stripped_" + Guid.NewGuid().ToString("N");
+        await _storage.PutObjectAsync(key, strippedBytes, "image/webp", ct);
+
+        return new ThumbnailResult(key, w, h, strippedBytes);
     }
 }

@@ -128,10 +128,15 @@ public sealed class CallsService : ICallsService
         if (caller is null)
             throw new ApiErrorException(StatusCodes.Status404NotFound, "Room not found");
 
+        // Phase 3B: members blocked with the caller are never rung; they get a
+        // Busy participant (neutral "unavailable" to the caller, nothing to them).
+        var blockedWithCaller = await BlocksService.BlockedWithAsync(_db, userId, ct);
+
         var onlineMembers = roomMembers
             .Where(member => member.Id != userId && _userConnections.IsConnected(member.Id))
             .ToArray();
         var ringedUserIds = onlineMembers
+            .Where(member => !blockedWithCaller.Contains(member.Id))
             .Take(Math.Max(0, _options.MaxRingRecipients))
             .Select(member => member.Id)
             .ToHashSet();
@@ -159,7 +164,8 @@ public sealed class CallsService : ICallsService
 
         foreach (var member in roomMembers.Where(member => member.Id != userId))
         {
-            var busy = await HasActiveCallAsync(member.Id, null, ct);
+            var busy = blockedWithCaller.Contains(member.Id)
+                || await HasActiveCallAsync(member.Id, null, ct);
             call.Participants.Add(new CallParticipant
             {
                 UserId = member.Id,
@@ -256,7 +262,7 @@ public sealed class CallsService : ICallsService
                 JsonSerializer.Serialize(ringing, JsonOptions), ct);
 
             var waitingOnline = onlineMembers
-                .Where(member => !ringedUserIds.Contains(member.Id))
+                .Where(member => !ringedUserIds.Contains(member.Id) && !blockedWithCaller.Contains(member.Id))
                 .Select(member => member.Id)
                 .ToArray();
             if (room.RoomType == RoomTypes.Private && waitingOnline.Length > 0)
@@ -314,10 +320,17 @@ public sealed class CallsService : ICallsService
         var availableSlots = Math.Max(0, _options.MaxParticipants - currentCount);
         var ringTargets = new List<long>();
         var waitingTargets = new List<long>();
+        // Phase 3B: a member blocked with the host is never rung.
+        var blockedWithHost = await BlocksService.BlockedWithAsync(_db, userId, ct);
         foreach (var member in members)
         {
             if (member.Id == userId)
                 continue;
+            if (blockedWithHost.Contains(member.Id))
+            {
+                await UpsertParticipantAsync(callId, member.Id, CallParticipantStatuses.Busy, ct);
+                continue;
+            }
             var existing = call.Participants.FirstOrDefault(participant => participant.UserId == member.Id);
             if (existing?.Status is CallParticipantStatuses.Joined or CallParticipantStatuses.Ringing)
                 continue;

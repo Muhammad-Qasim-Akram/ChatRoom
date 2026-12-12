@@ -23,6 +23,9 @@ public class AppDbContext : DbContext
     public DbSet<EmailToken> EmailTokens => Set<EmailToken>();
     public DbSet<SignupRequest> SignupRequests => Set<SignupRequest>();
     public DbSet<PasswordResetRequest> PasswordResetRequests => Set<PasswordResetRequest>();
+    public DbSet<MessageRequest> MessageRequests => Set<MessageRequest>();
+    public DbSet<UserBlock> UserBlocks => Set<UserBlock>();
+    public DbSet<Report> Reports => Set<Report>();
     public DbSet<StoredFile> StoredFiles => Set<StoredFile>();
     public DbSet<MessageAttachment> MessageAttachments => Set<MessageAttachment>();
     public DbSet<FileUpload> FileUploads => Set<FileUpload>();

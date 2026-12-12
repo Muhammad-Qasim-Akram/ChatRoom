@@ -24,8 +24,14 @@ public sealed class CapturingRoomConnectionManager : IRoomConnectionManager
         Broadcasts.Add((group, json));
         return Task.CompletedTask;
     }
+    public Task SendToUsersInGroupAsync(string group, IEnumerable<long> userIds, string json, CancellationToken ct)
+    {
+        Broadcasts.Add((group, json));
+        return Task.CompletedTask;
+    }
     public Task CloseAllForUserAsync(long userId, CancellationToken ct) => Task.CompletedTask;
     public Task CloseAllForUserExceptAsync(long userId, string? exceptClientId, CancellationToken ct) => Task.CompletedTask;
+    public Task CloseAllForUserFamilyAsync(long userId, string familyId, CancellationToken ct) => Task.CompletedTask;
 }
 
 // Step 3 review item 1: messages_read only when the reader allows read receipts.

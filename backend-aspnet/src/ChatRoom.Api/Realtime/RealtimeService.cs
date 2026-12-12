@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
 using ChatRoom.Api.Services;
@@ -10,7 +12,8 @@ using Microsoft.Extensions.Options;
 namespace ChatRoom.Api.Realtime;
 
 // One attachment the client wants to attach to a message (by upload id).
-public sealed record IncomingAttachment(long UploadId, string Name);
+// Meta is the raw JSON voice metadata (Phase 4), validated in SaveMessageAsync.
+public sealed record IncomingAttachment(long UploadId, string Name, string? Meta = null);
 
 public interface IRealtimeService
 {
@@ -25,6 +28,11 @@ public interface IRealtimeService
     Task<string?> ToggleReactionAsync(User user, Room room, long messageId, string emoji, CancellationToken ct);
     Task BroadcastMessageDeletedAsync(Room room, long messageId, CancellationToken ct);
     Task BroadcastAttachmentRemovedAsync(Room room, long attachmentId, CancellationToken ct);
+    // Phase 2: typing indicators + presence.
+    Task HandleTypingAsync(User user, Room room, string state, CancellationToken ct);
+    Task BroadcastPresenceAsync(User subject, bool online, CancellationToken ct);
+    void SchedulePresenceOfflineAsync(User subject);
+    Task<List<Dtos.PresenceDto>> GetPresenceAsync(long viewerId, IReadOnlyList<string> usernames, CancellationToken ct);
 }
 
 // Business logic for the WebSocket consumer (Django's ChatConsumer helpers).
@@ -36,6 +44,14 @@ public class RealtimeService : IRealtimeService
     private readonly IRoomConnectionManager _manager;
     private readonly IUserConnectionManager _userConnections;
     private readonly int _maxFilesPerMessage;
+    private readonly MessagesOptions _messagesOptions;
+    private readonly ReactionsOptions _reactionsOptions;
+    private readonly MessageSendRateLimiter _sendRateLimiter;
+    private readonly IServiceScopeFactory? _scopeFactory;
+
+    private static readonly Regex ClientMsgIdPattern = new("^[A-Za-z0-9_-]{1,64}$", RegexOptions.Compiled);
+    private static readonly ConcurrentDictionary<string, DateTime> TypingLastStart = new();
+    private static readonly ConcurrentDictionary<long, CancellationTokenSource> PresenceOfflineTimers = new();
 
     // snake_case + the same timestamp format Django used (str(datetime) -> "YYYY-MM-DD HH:MM:SS+00:00").
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -49,13 +65,21 @@ public class RealtimeService : IRealtimeService
         IRoomAccessService access,
         IRoomConnectionManager manager,
         IUserConnectionManager userConnections,
-        IOptions<StorageOptions> storage)
+        IOptions<StorageOptions> storage,
+        IOptions<MessagesOptions>? messagesOptions = null,
+        IOptions<ReactionsOptions>? reactionsOptions = null,
+        MessageSendRateLimiter? sendRateLimiter = null,
+        IServiceScopeFactory? scopeFactory = null)
     {
         _db = db;
         _access = access;
         _manager = manager;
         _userConnections = userConnections;
         _maxFilesPerMessage = storage.Value.Limits.MaxFilesPerMessage;
+        _messagesOptions = messagesOptions?.Value ?? new MessagesOptions();
+        _reactionsOptions = reactionsOptions?.Value ?? new ReactionsOptions();
+        _sendRateLimiter = sendRateLimiter ?? new MessageSendRateLimiter(_messagesOptions);
+        _scopeFactory = scopeFactory;
     }
 
     public async Task SetOnlineAsync(User user, bool online, CancellationToken ct)
@@ -77,6 +101,37 @@ public class RealtimeService : IRealtimeService
     {
         // Defense in depth: even if a socket is open, a non-member cannot post.
         if (!await _access.CanAccessAsync(user.Id, room.Id, ct)) return null;
+
+        // Phase 3B: in a direct room, a blocked pair cannot exchange messages.
+        // The sender gets cannot_send; the blocked user receives nothing and the
+        // room itself stays in place.
+        if (room.RoomType == RoomTypes.Direct)
+        {
+            var otherId = await _db.RoomMembers.AsNoTracking()
+                .Where(m => m.RoomId == room.Id && m.UserId != user.Id)
+                .Select(m => (long?)m.UserId).FirstOrDefaultAsync(ct);
+            if (otherId is not null && await BlocksService.IsBlockedEitherWayAsync(_db, user.Id, otherId.Value, ct))
+                return SerializeMessageError("cannot_send", clientMessageId);
+        }
+
+        // Phase 2: idempotent sends. client_msg_id (max 64, [A-Za-z0-9_-]) is stored
+        // and unique per (room, sender); a retry returns the original frame flagged
+        // "deduped":true (the middleware then sends it only to the sender socket).
+        if (!string.IsNullOrEmpty(clientMessageId) && !ClientMsgIdPattern.IsMatch(clientMessageId))
+            return SerializeMessageError("invalid_client_msg_id", clientMessageId);
+
+        if (!string.IsNullOrEmpty(clientMessageId))
+        {
+            var existing = await LoadByClientMsgIdAsync(room.Id, user.Id, clientMessageId, ct);
+            if (existing is not null)
+                return await BuildDedupedFrameAsync(existing, user.Username, clientMessageId, ct);
+        }
+
+        // Phase 1 item 6: length cap (Messages:MaxLength, default 4000). The socket
+        // stays open; only this send is rejected with a message_error frame.
+        if (content.Length > _messagesOptions.MaxLength)
+            return SerializeMessageError("too_long", clientMessageId);
+
         if (attachments.Count > _maxFilesPerMessage)
             return SerializeMessageError("too_many_attachments", clientMessageId);
 
@@ -99,6 +154,11 @@ public class RealtimeService : IRealtimeService
             resolved.Add((file, up.OriginalName));
         }
 
+        // Phase 1 item 6: per-user send rate limit (20/10s + 120/min). Rejected sends
+        // get a message_error with retry_after_seconds; the socket stays open.
+        if (!_sendRateLimiter.TryAcquire(user.Id, DateTime.UtcNow, out var retryAfterSeconds))
+            return SerializeMessageError("rate_limited", clientMessageId, retryAfterSeconds);
+
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
 
         var message = new Message
@@ -106,10 +166,23 @@ public class RealtimeService : IRealtimeService
             RoomId = room.Id,
             SenderId = user.Id,
             Content = content,
+            ClientMsgId = string.IsNullOrEmpty(clientMessageId) ? null : clientMessageId,
             Timestamp = DateTime.UtcNow,
         };
         _db.Messages.Add(message);
-        await _db.SaveChangesAsync(ct);
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException) when (!string.IsNullOrEmpty(clientMessageId))
+        {
+            // Lost a race with the same client_msg_id: roll back and return the winner.
+            await tx.RollbackAsync(ct);
+            _db.ChangeTracker.Clear();
+            var winner = await LoadByClientMsgIdAsync(room.Id, user.Id, clientMessageId, ct);
+            if (winner is null) throw;
+            return await BuildDedupedFrameAsync(winner, user.Username, clientMessageId, ct);
+        }
 
         // Create attachments + bump ref_count (atomic UPDATE) in the same transaction.
         var attachmentDtos = new List<Dtos.AttachmentDto>();
@@ -143,10 +216,13 @@ public class RealtimeService : IRealtimeService
         }
 
         // Create a Notification for every room member except the sender (bulk_create).
+        // Phase 3B/3C: users blocked with the sender get nothing. (Phase 3C replaces
+        // this block with coalescing + mention/mute/settings-aware fan-out.)
+        var blockedWithSender = await BlocksService.BlockedWithAsync(_db, user.Id, ct);
         var recipients = await _db.Rooms
             .Where(r => r.Id == room.Id)
             .SelectMany(r => r.RoomMembers)
-            .Where(u => u.UserId != user.Id)
+            .Where(u => u.UserId != user.Id && !blockedWithSender.Contains(u.UserId))
             .ToListAsync(ct);
 
         if (recipients.Count > 0)
@@ -192,6 +268,32 @@ public class RealtimeService : IRealtimeService
             client_message_id = clientMessageId,
             attachments = attachmentDtos, // additive; old clients ignore it
         }, JsonOpts);
+    }
+
+    private async Task<Message?> LoadByClientMsgIdAsync(long roomId, long senderId, string clientMsgId, CancellationToken ct) =>
+        await _db.Messages.AsNoTracking()
+            .FirstOrDefaultAsync(m => m.RoomId == roomId && m.SenderId == senderId && m.ClientMsgId == clientMsgId, ct);
+
+    private async Task<string> BuildDedupedFrameAsync(Message message, string username, string clientMessageId, CancellationToken ct)
+    {
+        var atts = await _db.MessageAttachments.AsNoTracking()
+            .Where(a => a.MessageId == message.Id)
+            .Select(a => new Dtos.AttachmentDto
+            {
+                Id = a.Id, Name = a.OriginalName, Size = a.File.Size, Mime = a.File.DetectedMime, Kind = a.Kind,
+            }).ToListAsync(ct);
+        var frame = new Dictionary<string, object?>
+        {
+            ["type"] = "message",
+            ["message_id"] = message.Id,
+            ["message"] = message.Content,
+            ["username"] = username,
+            ["timestamp"] = FormatTimestamp(message.Timestamp),
+            ["client_message_id"] = clientMessageId,
+            ["attachments"] = atts,
+            ["deduped"] = true,
+        };
+        return JsonSerializer.Serialize(frame, JsonOpts);
     }
 
     private async Task BroadcastRoomActivityAsync(
@@ -255,16 +357,35 @@ public class RealtimeService : IRealtimeService
         }
     }
 
-    private static string SerializeMessageError(string code, string? clientMessageId) =>
-        JsonSerializer.Serialize(new
+    private static string SerializeMessageError(string code, string? clientMessageId, int? retryAfterSeconds = null)
+    {
+        var frame = new Dictionary<string, object?>
         {
-            type = "message_error",
-            code,
-            client_message_id = clientMessageId,
-        }, JsonOpts);
+            ["type"] = "message_error",
+            ["code"] = code,
+            ["client_message_id"] = clientMessageId,
+        };
+        if (retryAfterSeconds is not null)
+            frame["retry_after_seconds"] = retryAfterSeconds.Value;
+        return JsonSerializer.Serialize(frame, JsonOpts);
+    }
 
     public async Task<string?> ToggleReactionAsync(User user, Room room, long messageId, string emoji, CancellationToken ct)
     {
+        // Phase 1 item 7: emoji allowlist (Reactions:Allowed). Disallowed reactions
+        // reuse the existing WS reaction "error" action frame.
+        if (!_reactionsOptions.Allowed.Contains(emoji))
+        {
+            return JsonSerializer.Serialize(new
+            {
+                type = "reaction",
+                message_id = messageId,
+                emoji,
+                username = user.Username,
+                action = "error",
+                code = "emoji_not_allowed",
+            }, JsonOpts);
+        }
         var message = await _db.Messages.FirstOrDefaultAsync(m => m.Id == messageId, ct);
         if (message is null)
         {
@@ -321,6 +442,168 @@ public class RealtimeService : IRealtimeService
     public Task BroadcastAttachmentRemovedAsync(Room room, long attachmentId, CancellationToken ct)
         => _manager.BroadcastAsync($"chat_{room.Slug}",
             JsonSerializer.Serialize(new { type = "attachment_removed", attachment_id = attachmentId }), ct);
+
+    // ---- Phase 2: typing + presence ----
+
+    public async Task HandleTypingAsync(User user, Room room, string state, CancellationToken ct)
+    {
+        if (state is not ("start" or "stop")) return;
+
+        // Throttle "start" to 1 per 2s per user+room ("stop" always passes).
+        if (state == "start")
+        {
+            var key = $"{room.Id}:{user.Id}";
+            var now = DateTime.UtcNow;
+            if (TypingLastStart.TryGetValue(key, out var last) && now - last < TimeSpan.FromSeconds(2)) return;
+            TypingLastStart[key] = now;
+        }
+
+        // Suppressed when the typer hides their online status.
+        var showOnline = (await _db.UserSettings.AsNoTracking()
+            .Where(s => s.UserId == user.Id).Select(s => (bool?)s.ShowOnline).FirstOrDefaultAsync(ct)) ?? true;
+        if (!showOnline) return;
+
+        var memberIds = await _db.RoomMembers.AsNoTracking()
+            .Where(m => m.RoomId == room.Id && m.UserId != user.Id)
+            .Select(m => m.UserId).ToListAsync(ct);
+        // Phase 3B: typing is never shown across a block.
+        var blocked = await BlocksService.BlockedWithAsync(_db, user.Id, ct);
+        memberIds = memberIds.Where(id => !blocked.Contains(id)).ToList();
+        if (memberIds.Count == 0) return;
+
+        var frame = new { type = "typing", room_slug = room.Slug, username = user.Username, state };
+        await _manager.SendToUsersInGroupAsync($"chat_{room.Slug}", memberIds, JsonSerializer.Serialize(frame, JsonOpts), ct);
+    }
+
+    public async Task BroadcastPresenceAsync(User subject, bool online, CancellationToken ct)
+    {
+        if (online)
+            CancelPendingOffline(subject.Id);
+        await BroadcastPresenceCoreAsync(_db, _userConnections, subject.Id, subject.Username, online, ct);
+    }
+
+    public void SchedulePresenceOfflineAsync(User subject)
+    {
+        CancelPendingOffline(subject.Id);
+        var cts = new CancellationTokenSource();
+        PresenceOfflineTimers[subject.Id] = cts;
+        var userId = subject.Id;
+        var username = subject.Username;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10), cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            PresenceOfflineTimers.TryRemove(userId, out _);
+            if (_scopeFactory is null) return;
+            try
+            {
+                if (_userConnections.IsConnected(userId)) return;
+                using var scope = _scopeFactory.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var conns = scope.ServiceProvider.GetRequiredService<IUserConnectionManager>();
+                if (conns.IsConnected(userId)) return;
+                await BroadcastPresenceCoreAsync(db, conns, userId, username, false, CancellationToken.None);
+            }
+            catch
+            {
+                // Scope/server may already be disposed (e.g. tests); presence is best-effort.
+            }
+        });
+    }
+
+    private static void CancelPendingOffline(long userId)
+    {
+        if (PresenceOfflineTimers.TryRemove(userId, out var cts))
+        {
+            try { cts.Cancel(); cts.Dispose(); } catch { }
+        }
+    }
+
+    private static async Task BroadcastPresenceCoreAsync(AppDbContext db, IUserConnectionManager conns, long subjectId, string username, bool online, CancellationToken ct)
+    {
+        var showOnline = (await db.UserSettings.AsNoTracking()
+            .Where(s => s.UserId == subjectId).Select(s => (bool?)s.ShowOnline).FirstOrDefaultAsync(ct)) ?? true;
+        if (!showOnline) return;
+
+        // Contacts only: users sharing a direct room with the subject.
+        var directRoomIds = await db.RoomMembers.AsNoTracking()
+            .Where(m => m.UserId == subjectId && m.Room.RoomType == RoomTypes.Direct)
+            .Select(m => m.RoomId).ToListAsync(ct);
+        if (directRoomIds.Count == 0) return;
+        var contacts = await db.RoomMembers.AsNoTracking()
+            .Where(m => directRoomIds.Contains(m.RoomId) && m.UserId != subjectId)
+            .Select(m => m.UserId).ToListAsync(ct);
+        // Phase 3B: blocked contacts never receive presence.
+        var blocked = await BlocksService.BlockedWithAsync(db, subjectId, ct);
+        contacts = contacts.Where(id => !blocked.Contains(id)).ToList();
+
+        var frame = new { type = "presence", username, is_online = online };
+        var json = JsonSerializer.Serialize(frame, JsonOpts);
+        foreach (var contactId in contacts.Distinct())
+            await conns.SendToUserAsync(contactId, json, ct);
+    }
+
+    public async Task<List<Dtos.PresenceDto>> GetPresenceAsync(long viewerId, IReadOnlyList<string> usernames, CancellationToken ct)
+    {
+        var names = usernames
+            .Select(u => u.Trim())
+            .Where(u => u.Length > 0)
+            .Take(50)
+            .ToList();
+        if (names.Count == 0) return new List<Dtos.PresenceDto>();
+
+        var lowered = names.Select(n => n.ToLowerInvariant()).ToList();
+        var users = await _db.Users.AsNoTracking()
+            .Where(u => lowered.Contains(u.NormalizedUsername) || names.Contains(u.Username))
+            .Select(u => new { u.Id, u.Username })
+            .ToListAsync(ct);
+        if (users.Count == 0) return new List<Dtos.PresenceDto>();
+        var ids = users.Select(u => u.Id).ToList();
+
+        var showOnlineById = (await _db.UserSettings.AsNoTracking()
+            .Where(s => ids.Contains(s.UserId))
+            .Select(s => new { s.UserId, s.ShowOnline })
+            .ToListAsync(ct)).ToDictionary(s => s.UserId, s => s.ShowOnline);
+
+        var onlineById = (await _db.UserProfiles.AsNoTracking()
+            .Where(p => ids.Contains(p.UserId))
+            .Select(p => new { p.UserId, p.IsOnline })
+            .ToListAsync(ct)).ToDictionary(p => p.UserId, p => p.IsOnline);
+
+        // Contacts (shared direct room) plus self.
+        var directRoomIds = await _db.RoomMembers.AsNoTracking()
+            .Where(m => m.UserId == viewerId && m.Room.RoomType == RoomTypes.Direct)
+            .Select(m => m.RoomId).ToListAsync(ct);
+        var contactIds = directRoomIds.Count == 0
+            ? new HashSet<long>()
+            : (await _db.RoomMembers.AsNoTracking()
+                .Where(m => directRoomIds.Contains(m.RoomId))
+                .Select(m => m.UserId).ToListAsync(ct)).ToHashSet();
+
+        var result = new List<Dtos.PresenceDto>();
+        // Phase 3B: blocked users are hidden from presence lookups.
+        var blockedWithViewer = await BlocksService.BlockedWithAsync(_db, viewerId, ct);
+        foreach (var name in names)
+        {
+            var user = users.FirstOrDefault(u =>
+                string.Equals(u.Username, name, StringComparison.OrdinalIgnoreCase));
+            if (user is null) continue;
+            if (blockedWithViewer.Contains(user.Id)) continue;
+            if (user.Id != viewerId && !contactIds.Contains(user.Id)) continue;
+            var visible = showOnlineById.TryGetValue(user.Id, out var so) ? so : true;
+            var online = visible && (_userConnections.IsConnected(user.Id)
+                || (onlineById.TryGetValue(user.Id, out var po) && po));
+            result.Add(new Dtos.PresenceDto { Username = user.Username, IsOnline = online });
+        }
+        return result;
+    }
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
 

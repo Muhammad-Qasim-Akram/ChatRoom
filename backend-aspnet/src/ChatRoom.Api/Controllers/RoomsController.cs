@@ -122,10 +122,25 @@ public class RoomsController : ControllerBase
     }
 
     [HttpGet("{slug}/messages")]
-    public async Task<ActionResult<List<MessageDto>>> Messages(string slug, [FromQuery] long? before, CancellationToken ct)
-        => Ok(await _messages.ListAsync(UserId(User), slug, before, ct));
+    public async Task<IActionResult> Messages(string slug, [FromQuery] long? before, [FromQuery] long? after_id, [FromQuery] int? limit, CancellationToken ct)
+    {
+        // Phase 2: ?after_id= switches to forward (ascending) pagination with
+        // has_more; without it the legacy array response is preserved.
+        if (after_id is not null)
+        {
+            var (items, hasMore) = await _messages.ListAfterAsync(UserId(User), slug, after_id.Value, limit ?? 50, ct);
+            return Ok(new
+            {
+                messages = items,
+                has_more = hasMore,
+                next_after_id = items.Count > 0 ? items[^1].Id : after_id.Value,
+            });
+        }
+        return Ok(await _messages.ListAsync(UserId(User), slug, before, ct));
+    }
 
     [HttpGet("search-users")]
+    [EnableRateLimiting("chat_search")]
     public async Task<ActionResult<List<UserSearchResultDto>>> SearchUsers([FromQuery] string q, CancellationToken ct)
         => Ok(await _rooms.SearchUsersAsync(UserId(User), q, ct));
 }

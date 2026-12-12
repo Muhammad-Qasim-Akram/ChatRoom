@@ -81,5 +81,21 @@ public class AuthCleanupService : BackgroundService
 
         if (deletedPasswordResetRequests > 0)
             _logger.LogInformation("Cleaned up {Count} old password reset requests", deletedPasswordResetRequests);
+
+        // Phase 3A: expire pending message requests past their expiry (also applied
+        // lazily on read/respond in MessageRequestsService).
+        var staleRequests = await db.MessageRequests
+            .Where(r => r.Status == MessageRequestStatuses.Pending && r.ExpiresAt <= DateTime.UtcNow)
+            .ToListAsync(ct);
+        foreach (var r in staleRequests)
+        {
+            r.Status = MessageRequestStatuses.Expired;
+            r.RespondedAt = DateTime.UtcNow;
+        }
+        if (staleRequests.Count > 0)
+        {
+            await db.SaveChangesAsync(ct);
+            _logger.LogInformation("Expired {Count} stale message requests", staleRequests.Count);
+        }
     }
 }

@@ -298,6 +298,11 @@ namespace ChatRoom.Api.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("call_id");
 
+                    b.Property<string>("ClientMsgId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("client_msg_id");
+
                     b.Property<string>("Content")
                         .IsRequired()
                         .HasColumnType("text")
@@ -334,6 +339,11 @@ namespace ChatRoom.Api.Migrations
 
                     b.HasIndex("RoomId", "Timestamp")
                         .HasDatabaseName("IX_chat_message_room_id_timestamp");
+
+                    b.HasIndex("RoomId", "SenderId", "ClientMsgId")
+                        .IsUnique()
+                        .HasDatabaseName("uq_chat_message_room_sender_client_msg_id")
+                        .HasFilter("\"client_msg_id\" IS NOT NULL");
 
                     b.ToTable("chat_message", (string)null);
                 });
@@ -427,6 +437,63 @@ namespace ChatRoom.Api.Migrations
                         .IsUnique();
 
                     b.ToTable("chat_messagereaction", (string)null);
+                });
+
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.MessageRequest", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<string>("FirstMessage")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("first_message");
+
+                    b.Property<long>("FromUserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("from_user_id");
+
+                    b.Property<DateTime?>("RespondedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("responded_at");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("pending")
+                        .HasColumnName("status");
+
+                    b.Property<long>("ToUserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("to_user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExpiresAt");
+
+                    b.HasIndex("FromUserId", "ToUserId")
+                        .IsUnique()
+                        .HasDatabaseName("uq_message_requests_pending_pair")
+                        .HasFilter("status = 'pending'");
+
+                    b.HasIndex("ToUserId", "Status");
+
+                    b.ToTable("message_requests", (string)null);
                 });
 
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.Notification", b =>
@@ -575,6 +642,53 @@ namespace ChatRoom.Api.Migrations
                     b.HasIndex("UserId", "Ip");
 
                     b.ToTable("refresh_tokens", (string)null);
+                });
+
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.Report", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Details")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("details");
+
+                    b.Property<long?>("MessageId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("message_id");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("reason");
+
+                    b.Property<long>("ReporterId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("reporter_id");
+
+                    b.Property<long>("TargetUserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("target_user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MessageId");
+
+                    b.HasIndex("TargetUserId");
+
+                    b.HasIndex("ReporterId", "CreatedAt");
+
+                    b.ToTable("reports", (string)null);
                 });
 
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.Room", b =>
@@ -918,6 +1032,38 @@ namespace ChatRoom.Api.Migrations
                     b.ToTable("auth_user", (string)null);
                 });
 
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.UserBlock", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<long>("BlockedId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("blocked_id");
+
+                    b.Property<long>("BlockerId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("blocker_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BlockedId");
+
+                    b.HasIndex("BlockerId", "BlockedId")
+                        .IsUnique()
+                        .HasDatabaseName("uq_user_blocks_pair");
+
+                    b.ToTable("user_blocks", (string)null);
+                });
+
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.UserProfile", b =>
                 {
                     b.Property<long>("Id")
@@ -1182,6 +1328,25 @@ namespace ChatRoom.Api.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.MessageRequest", b =>
+                {
+                    b.HasOne("ChatRoom.Api.Data.Entities.User", "FromUser")
+                        .WithMany()
+                        .HasForeignKey("FromUserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ChatRoom.Api.Data.Entities.User", "ToUser")
+                        .WithMany()
+                        .HasForeignKey("ToUserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("FromUser");
+
+                    b.Navigation("ToUser");
+                });
+
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.Notification", b =>
                 {
                     b.HasOne("ChatRoom.Api.Data.Entities.User", "Recipient")
@@ -1219,6 +1384,32 @@ namespace ChatRoom.Api.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.Report", b =>
+                {
+                    b.HasOne("ChatRoom.Api.Data.Entities.Message", "Message")
+                        .WithMany()
+                        .HasForeignKey("MessageId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("ChatRoom.Api.Data.Entities.User", "Reporter")
+                        .WithMany()
+                        .HasForeignKey("ReporterId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ChatRoom.Api.Data.Entities.User", "TargetUser")
+                        .WithMany()
+                        .HasForeignKey("TargetUserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Message");
+
+                    b.Navigation("Reporter");
+
+                    b.Navigation("TargetUser");
+                });
+
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.RoomMember", b =>
                 {
                     b.HasOne("ChatRoom.Api.Data.Entities.Room", "Room")
@@ -1236,6 +1427,25 @@ namespace ChatRoom.Api.Migrations
                     b.Navigation("Room");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.UserBlock", b =>
+                {
+                    b.HasOne("ChatRoom.Api.Data.Entities.User", "Blocked")
+                        .WithMany()
+                        .HasForeignKey("BlockedId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ChatRoom.Api.Data.Entities.User", "Blocker")
+                        .WithMany()
+                        .HasForeignKey("BlockerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Blocked");
+
+                    b.Navigation("Blocker");
                 });
 
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.UserProfile", b =>

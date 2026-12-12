@@ -13,8 +13,12 @@ public interface IRoomConnectionManager
     Task AddAsync(string group, RoomConnection connection, CancellationToken ct);
     Task RemoveAsync(string group, RoomConnection connection, CancellationToken ct);
     Task BroadcastAsync(string group, string json, CancellationToken ct);
+    // Send only to connections in the group owned by the given users (Phase 1 item 2:
+    // per-recipient read-receipt filtering; Phase 2 typing uses it too).
+    Task SendToUsersInGroupAsync(string group, IEnumerable<long> userIds, string json, CancellationToken ct);
     Task CloseAllForUserAsync(long userId, CancellationToken ct);
     Task CloseAllForUserExceptAsync(long userId, string? exceptClientId, CancellationToken ct);
+    Task CloseAllForUserFamilyAsync(long userId, string familyId, CancellationToken ct);
 }
 
 // A single WebSocket plus a per-connection send lock.
@@ -25,6 +29,37 @@ public sealed class RoomConnection
     public WebSocket Socket { get; }
     public string ClientId { get; }
     public long UserId { get; }
+
+    // Phase 2 per-socket auth lifecycle (set by the WebSocket middleware):
+    // access-token expiry for the auth_expiring/4401 watchdog, the refresh-token
+    // family for session-scoped closes (Phase 4), and ping/idle tracking.
+    public DateTime? ExpiresAt { get; set; }
+    public string? FamilyId { get; set; }
+    public int TokenVersion { get; set; }
+    public DateTime LastActivityAt { get; set; } = DateTime.UtcNow;
+    public bool AuthExpiringSent { get; set; }
+
+    public async Task CloseAsync(WebSocketCloseStatus code, string reason)
+    {
+        if (Socket.State is not (WebSocketState.Open or WebSocketState.CloseReceived)) return;
+        try
+        {
+            await _sendLock.WaitAsync(CancellationToken.None);
+            try
+            {
+                if (Socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                    await Socket.CloseAsync(code, reason, CancellationToken.None);
+            }
+            finally
+            {
+                _sendLock.Release();
+            }
+        }
+        catch
+        {
+            // Socket already gone; the receive loop's finally removes it.
+        }
+    }
 
     public RoomConnection(WebSocket socket, long userId, string? clientId = null)
     {
@@ -102,6 +137,24 @@ public class WebSocketRoomConnectionManager : IRoomConnectionManager
         }
     }
 
+    public async Task SendToUsersInGroupAsync(string group, IEnumerable<long> userIds, string json, CancellationToken ct)
+    {
+        if (!_groups.TryGetValue(group, out var conns)) return;
+        var wanted = userIds.ToHashSet();
+        foreach (var conn in conns.Keys.ToList())
+        {
+            if (!wanted.Contains(conn.UserId)) continue;
+            try
+            {
+                await conn.SendAsync(json, ct);
+            }
+            catch
+            {
+                await RemoveAsync(group, conn, CancellationToken.None);
+            }
+        }
+    }
+
     public async Task CloseAllForUserAsync(long userId, CancellationToken ct)
     {
         if (_userConnections.TryGetValue(userId, out var connections))
@@ -119,6 +172,18 @@ public class WebSocketRoomConnectionManager : IRoomConnectionManager
             }
             connections.Clear();
             _userConnections.TryRemove(userId, out _);
+        }
+    }
+
+    public async Task CloseAllForUserFamilyAsync(long userId, string familyId, CancellationToken ct)
+    {
+        if (_userConnections.TryGetValue(userId, out var connections))
+        {
+            foreach (var connection in connections.Keys.Where(c => c.FamilyId == familyId))
+            {
+                await connection.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Session revoked");
+                connections.TryRemove(connection, out _);
+            }
         }
     }
 
