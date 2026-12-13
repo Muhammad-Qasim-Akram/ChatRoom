@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { loginUser, getProfile } from '../api/auth';
+import { getAuthErrorMessage, getErrorBody, loginUser, getProfile } from '../api/auth';
 import type { LoginRequest, TokenResponse } from '../types';
 import { Lock, Eye, EyeOff } from 'lucide-react';
 
@@ -11,6 +11,7 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [rememberMe, setRememberMe] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
+  const [needsVerification, setNeedsVerification] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
 
   const { login, logoutError } = useAuth();
@@ -19,6 +20,7 @@ export default function LoginPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setNeedsVerification(false);
     setLoading(true);
 
     try {
@@ -30,13 +32,8 @@ export default function LoginPage() {
       login(profileRes.data, tokens, rememberMe);
       navigate('/rooms');
     } catch (err) {
-      const data = (err as { response?: { data: Record<string, unknown> } }).response?.data;
-      if (data) {
-        const firstError = Object.values(data)[0];
-        setError(Array.isArray(firstError) ? String(firstError[0]) : String(firstError));
-      } else {
-        setError('something went wrong, try again');
-      }
+      setNeedsVerification(getErrorBody(err)?.error === 'email_not_verified');
+      setError(getAuthErrorMessage(err, 'Sign in failed. Check your username and password.'));
     } finally {
       setLoading(false);
     }
@@ -118,6 +115,12 @@ export default function LoginPage() {
               </div>
 
               {error && <p className="error-msg">{error}</p>}
+
+              {needsVerification && (
+                <p className="error-msg">
+                  <Link to="/verify-email" className="link-btn">Verify your email</Link> to continue.
+                </p>
+              )}
 
               <button type="submit" className="submit-btn" disabled={loading}>
                 {loading ? '...' : 'Sign in'}

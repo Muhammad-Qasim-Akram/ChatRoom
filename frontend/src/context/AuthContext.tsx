@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { logoutUser } from '../api/auth';
+import { getProfile, logoutUser } from '../api/auth';
 import type { UserResponse } from '../types';
 
 const AuthContext = createContext<{
@@ -46,6 +46,53 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     setLoading(false);
   }, []);
+
+  // Access tokens are short-lived (15 min); api.ts rotates them on 401 and
+  // notifies us so React state (and WebSocket reconnects) use the new pair.
+  useEffect(() => {
+    const onRefreshed = (e: Event) => {
+      const detail = (e as CustomEvent<{ access: string }>).detail;
+      if (detail?.access) setAccessToken(detail.access);
+    };
+    const onExpired = () => {
+      setUser(null);
+      setAccessToken(null);
+      for (const storage of [localStorage, sessionStorage]) {
+        storage.removeItem('access_token');
+        storage.removeItem('refresh_token');
+        storage.removeItem('user');
+      }
+    };
+    window.addEventListener('chatroom:tokens-refreshed', onRefreshed);
+    window.addEventListener('chatroom:session-expired', onExpired);
+    return () => {
+      window.removeEventListener('chatroom:tokens-refreshed', onRefreshed);
+      window.removeEventListener('chatroom:session-expired', onExpired);
+    };
+  }, []);
+
+  // Revalidate the restored session against the server. An expired access
+  // token triggers the api.ts refresh flow; if the refresh token is also
+  // dead, `session-expired` clears us. Transient network errors keep the
+  // optimistic session.
+  useEffect(() => {
+    if (!accessToken) return;
+    let cancelled = false;
+    getProfile()
+      .then((res) => {
+        if (cancelled) return;
+        setUser(res.data);
+        const storage = localStorage.getItem('access_token') ? localStorage : sessionStorage;
+        storage.setItem('user', JSON.stringify(res.data));
+      })
+      .catch(() => {
+        // Intentionally ignored: 401-final handled by session-expired event.
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Only on mount/login changes, not on every tokens-refreshed update.
+  }, [user?.id]);
 
   const login = (
     userData: UserResponse,

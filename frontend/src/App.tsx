@@ -4,6 +4,7 @@ import { AppShell } from './components/layout/NavigationSidebar';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { UserRealtimeProvider } from './context/UserRealtimeContext';
 import ForgotPasswordPage from './pages/ForgotPasswordPage';
+import ResetPasswordPage from './pages/ResetPasswordPage';
 import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
 import VerifyEmailPage from './pages/VerifyEmailPage';
@@ -24,7 +25,9 @@ function AppRoutes() {
         <Route path="/" element={<Navigate to="/login" replace />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
+        <Route path="/signup" element={<RegisterPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route path="/verify-email" element={<VerifyEmailPage />} />
         <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
@@ -37,6 +40,10 @@ function AppRoutes() {
         <Route path="/" element={<Navigate to="/rooms" replace />} />
         <Route path="/login" element={<Navigate to="/rooms" replace />} />
         <Route path="/register" element={<Navigate to="/rooms" replace />} />
+        <Route path="/signup" element={<Navigate to="/rooms" replace />} />
+        <Route path="/forgot-password" element={<Navigate to="/rooms" replace />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/verify-email" element={<Navigate to="/rooms" replace />} />
         <Route path="/rooms" element={<RoomsPage />} />
         <Route path="/rooms/:slug" element={<ChatPage />} />
         {process.env.NODE_ENV === 'development' && (
