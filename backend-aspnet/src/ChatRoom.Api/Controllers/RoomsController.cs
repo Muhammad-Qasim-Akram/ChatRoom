@@ -143,4 +143,35 @@ public class RoomsController : ControllerBase
     [EnableRateLimiting("chat_search")]
     public async Task<ActionResult<List<UserSearchResultDto>>> SearchUsers([FromQuery] string q, CancellationToken ct)
         => Ok(await _rooms.SearchUsersAsync(UserId(User), q, ct));
+
+    // Phase 3C: per-room mute. POST {until} sets it; DELETE clears it.
+    [HttpPost("{slug}/mute")]
+    public async Task<IActionResult> Mute(string slug, [FromBody] MuteRoomRequest req, CancellationToken ct)
+    {
+        if (!DateTimeOffset.TryParse(req.Until, out var untilOffset))
+            throw new ValidationException(new Dictionary<string, string[]>
+            {
+                ["until"] = new[] { "a valid ISO-8601 datetime is required" },
+            });
+        var until = untilOffset.UtcDateTime;
+        if (until <= DateTime.UtcNow)
+            throw new ValidationException(new Dictionary<string, string[]>
+            {
+                ["until"] = new[] { "until must be in the future" },
+            });
+        var mutedUntil = await _rooms.SetMuteAsync(UserId(User), slug, until, ct);
+        return Ok(new { room_slug = slug, muted = true, muted_until = mutedUntil });
+    }
+
+    [HttpDelete("{slug}/mute")]
+    public async Task<IActionResult> Unmute(string slug, CancellationToken ct)
+    {
+        await _rooms.SetMuteAsync(UserId(User), slug, null, ct);
+        return Ok(new { room_slug = slug, muted = false, muted_until = (DateTime?)null });
+    }
+
+    public sealed class MuteRoomRequest
+    {
+        public string? Until { get; set; }
+    }
 }

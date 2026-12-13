@@ -727,6 +727,11 @@ public sealed class CallsService : ICallsService
         call.Status = status;
         call.EndReason = reason;
         call.EndedAt = now;
+        // Phase 3C: participants still ringing/waiting never answered.
+        var missedRecipientIds = call.Participants
+            .Where(p => p.UserId != call.StartedBy
+                && p.Status is CallParticipantStatuses.Ringing or CallParticipantStatuses.Waiting)
+            .Select(p => p.UserId).ToList();
         foreach (var participant in call.Participants)
         {
             var terminalParticipantStatus = participant.Status switch
@@ -782,6 +787,22 @@ public sealed class CallsService : ICallsService
         if (starterMember is not null)
             starterMember.LastReadMessageId = log.Id;
         await _db.SaveChangesAsync(ct);
+
+        // Phase 3C: missed-call notifications for everyone who never answered
+        // (blocked pairs excluded; muted rooms still notify for missed calls).
+        if (status == CallStatuses.Missed && missedRecipientIds.Count > 0)
+        {
+            var blockedWithCaller = await BlocksService.BlockedWithAsync(_db, call.StartedBy, ct);
+            foreach (var recipientId in missedRecipientIds)
+            {
+                if (blockedWithCaller.Contains(recipientId)) continue;
+                _db.Notifications.Add(NotificationFactory.Create(
+                    recipientId, call.StartedBy, Notification.TypeMissedCall,
+                    $"{starterName} missed call", call.RoomId,
+                    new { call_id = call.Id.ToString(), room_slug = call.Room.Slug, caller_username = starterName }));
+            }
+            await _db.SaveChangesAsync(ct);
+        }
 
         await transaction.CommitAsync(ct);
 

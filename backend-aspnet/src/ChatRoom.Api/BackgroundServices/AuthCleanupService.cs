@@ -13,6 +13,8 @@ public class AuthCleanupService : BackgroundService
     private static readonly TimeSpan RefreshTokenAgeLimit = TimeSpan.FromDays(30);
     private static readonly TimeSpan SignupRequestAgeLimit = TimeSpan.FromHours(48);
     private static readonly TimeSpan PasswordResetRequestAgeLimit = TimeSpan.FromHours(48);
+    // Phase 3C: read notifications are deleted 30 days after being read.
+    private static readonly TimeSpan ReadNotificationAgeLimit = TimeSpan.FromDays(30);
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<AuthCleanupService> _logger;
@@ -97,5 +99,15 @@ public class AuthCleanupService : BackgroundService
             await db.SaveChangesAsync(ct);
             _logger.LogInformation("Expired {Count} stale message requests", staleRequests.Count);
         }
+
+        // Phase 3C: delete read notifications older than 30 days (by read_at;
+        // legacy rows backfilled read_at=created_at in the migration).
+        var readNotificationCutoff = DateTime.UtcNow - ReadNotificationAgeLimit;
+        var deletedReadNotifications = await db.Notifications
+            .Where(n => n.ReadAt != null && n.ReadAt < readNotificationCutoff)
+            .ExecuteDeleteAsync(ct);
+
+        if (deletedReadNotifications > 0)
+            _logger.LogInformation("Cleaned up {Count} old read notifications", deletedReadNotifications);
     }
 }
