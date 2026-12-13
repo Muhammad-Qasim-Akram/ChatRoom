@@ -377,6 +377,10 @@ namespace ChatRoom.Api.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("message_id");
 
+                    b.Property<string>("Meta")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("meta");
+
                     b.Property<string>("OriginalName")
                         .IsRequired()
                         .HasMaxLength(255)

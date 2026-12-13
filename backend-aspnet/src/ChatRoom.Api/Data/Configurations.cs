@@ -462,6 +462,8 @@ public class MessageAttachmentConfiguration : IEntityTypeConfiguration<MessageAt
         b.Property(a => a.FileId).HasColumnName("file_id");
         b.Property(a => a.OriginalName).HasColumnName("original_name").HasMaxLength(255);
         b.Property(a => a.Kind).HasColumnName("kind").HasMaxLength(10).HasDefaultValue("file");
+        // Phase 4: voice metadata JSON (jsonb on Postgres, text on SQLite).
+        b.Property(a => a.Meta).HasColumnName("meta").HasColumnType("jsonb");
         b.Property(a => a.Width).HasColumnName("width");
         b.Property(a => a.Height).HasColumnName("height");
         b.Property(a => a.ThumbnailFileId).HasColumnName("thumbnail_file_id");

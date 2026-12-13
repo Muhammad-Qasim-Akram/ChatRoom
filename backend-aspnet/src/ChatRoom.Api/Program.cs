@@ -284,6 +284,14 @@ builder.Services.AddRateLimiter(options =>
         QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
         QueueLimit = 0,
     }));
+    // Phase 4: session list/revoke.
+    options.AddPolicy("auth_sessions", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = 60,
+        Window = TimeSpan.FromSeconds(60),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
 });
 
 // Forwarded headers for correct client IP behind reverse proxy
@@ -404,6 +412,15 @@ builder.Services.AddCors(options =>
 });
 
 var app = builder.Build();
+
+// Apply pending EF migrations on startup (non-Testing environments only;
+// tests replace the DbContext with SQLite + EnsureCreated).
+if (!app.Environment.IsEnvironment("Testing"))
+{
+    using var scope = app.Services.CreateScope();
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    await db.Database.MigrateAsync();
+}
 
 // ---------------------------------------------------------------------------
 // HTTP PIPELINE (middleware order matters — the ASP.NET equivalent of Django's

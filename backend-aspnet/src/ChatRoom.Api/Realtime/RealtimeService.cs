@@ -138,7 +138,7 @@ public class RealtimeService : IRealtimeService
         // Resolve + validate attachments. A file may be referenced only after its upload
         // completed and the magic-number check passed (condition 1): completed upload, owned
         // by the sender, destined for THIS room. Any invalid attachment rejects the message.
-        var resolved = new List<(StoredFile File, string OriginalName)>();
+        var resolved = new List<(StoredFile File, string OriginalName, string? Meta, string Kind)>();
         foreach (var a in attachments)
         {
             var up = await _db.FileUploads.FirstOrDefaultAsync(u =>
@@ -151,7 +151,17 @@ public class RealtimeService : IRealtimeService
             if (file is null || file.Status == StoredFileStatus.Rejected)
                 return SerializeMessageError("attachment_unavailable", clientMessageId);
 
-            resolved.Add((file, up.OriginalName));
+            // Phase 4: voice metadata is validated against the detected mime
+            // (audio allowlist) + duration/waveform bounds; stored normalized.
+            // A valid meta marks the attachment kind "voice"; audio without
+            // meta stays "file" (pre-Phase-4 behavior preserved).
+            if (!Files.VoiceMeta.TryNormalize(a.Meta, file.DetectedMime, out var normalizedMeta))
+                return SerializeMessageError("invalid_attachment_meta", clientMessageId);
+            var kind = file.DetectedMime.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
+                ? AttachmentKind.Image
+                : normalizedMeta is not null ? AttachmentKind.Voice : AttachmentKind.File;
+
+            resolved.Add((file, up.OriginalName, normalizedMeta, kind));
         }
 
         // Phase 1 item 6: per-user send rate limit (20/10s + 120/min). Rejected sends
@@ -186,17 +196,15 @@ public class RealtimeService : IRealtimeService
 
         // Create attachments + bump ref_count (atomic UPDATE) in the same transaction.
         var attachmentDtos = new List<Dtos.AttachmentDto>();
-        foreach (var (file, originalName) in resolved)
+        foreach (var (file, originalName, meta, kind) in resolved)
         {
-            var kind = file.DetectedMime.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
-                ? AttachmentKind.Image : AttachmentKind.File;
-
             var att = new MessageAttachment
             {
                 MessageId = message.Id,
                 FileId = file.Id,
                 OriginalName = originalName,
                 Kind = kind,
+                Meta = meta,
             };
             _db.MessageAttachments.Add(att);
             await _db.SaveChangesAsync(ct); // get att.Id for the frame
@@ -212,6 +220,7 @@ public class RealtimeService : IRealtimeService
                 Size = file.Size,
                 Mime = file.DetectedMime,
                 Kind = kind,
+                Meta = Files.VoiceMeta.Parse(meta),
             });
         }
 
@@ -317,12 +326,17 @@ public class RealtimeService : IRealtimeService
 
     private async Task<string> BuildDedupedFrameAsync(Message message, string username, string clientMessageId, CancellationToken ct)
     {
-        var atts = await _db.MessageAttachments.AsNoTracking()
+        var rows = await _db.MessageAttachments.AsNoTracking()
             .Where(a => a.MessageId == message.Id)
-            .Select(a => new Dtos.AttachmentDto
+            .Select(a => new
             {
-                Id = a.Id, Name = a.OriginalName, Size = a.File.Size, Mime = a.File.DetectedMime, Kind = a.Kind,
+                a.Id, Name = a.OriginalName, Size = a.File.Size, Mime = a.File.DetectedMime, a.Kind, a.Meta,
             }).ToListAsync(ct);
+        var atts = rows.Select(a => new Dtos.AttachmentDto
+        {
+            Id = a.Id, Name = a.Name, Size = a.Size, Mime = a.Mime, Kind = a.Kind,
+            Meta = Files.VoiceMeta.Parse(a.Meta),
+        }).ToList();
         var frame = new Dictionary<string, object?>
         {
             ["type"] = "message",
@@ -339,7 +353,7 @@ public class RealtimeService : IRealtimeService
 
     private async Task BroadcastRoomActivityAsync(
         User sender, Room room, Message message,
-        List<(StoredFile File, string OriginalName)> resolved, CancellationToken ct)
+        List<(StoredFile File, string OriginalName, string? Meta, string Kind)> resolved, CancellationToken ct)
     {
         var members = await _db.RoomMembers.AsNoTracking()
             .Where(m => m.RoomId == room.Id)
@@ -356,7 +370,8 @@ public class RealtimeService : IRealtimeService
         string kind;
         string preview;
         if (string.IsNullOrWhiteSpace(message.Content)
-            && resolved.Any(r => r.File.DetectedMime.StartsWith("audio/", StringComparison.OrdinalIgnoreCase)))
+            && resolved.Any(r => r.Kind == AttachmentKind.Voice
+                || r.File.DetectedMime.StartsWith("audio/", StringComparison.OrdinalIgnoreCase)))
         {
             kind = "voice";
             preview = Truncate(resolved[0].OriginalName, 120);

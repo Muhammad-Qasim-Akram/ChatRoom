@@ -48,7 +48,13 @@ public sealed class RoomConnection
             try
             {
                 if (Socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
-                    await Socket.CloseAsync(code, reason, CancellationToken.None);
+                {
+                    // CloseOutputAsync (not the full CloseAsync handshake) so a
+                    // client that never replies can't block the caller (e.g. an
+                    // HTTP session-revoke request) forever. Bounded by a timeout.
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await Socket.CloseOutputAsync(code, reason, timeout.Token);
+                }
             }
             finally
             {

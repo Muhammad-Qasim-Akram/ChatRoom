@@ -142,6 +142,8 @@ public interface IRoomsService
     // Phase 3A: create (or fetch) the direct room for a pair without the
     // approval/block gates — used when a message request is accepted.
     Task<RoomDto> CreateDirectBetweenAsync(long userId, long otherUserId, CancellationToken ct);
+    // Phase 3C: per-room mute (until = null clears via SetMuteAsync with null).
+    Task<DateTime?> SetMuteAsync(long userId, string slug, DateTime? until, CancellationToken ct);
 }
 
 public class RoomsService : IRoomsService
@@ -1239,6 +1241,18 @@ public class RoomsService : IRoomsService
 
     // Step 3 Part E: paged member list (owner first, then joined-at, then username).
     // Cursor is the last returned username (usernames are unique).
+    public async Task<DateTime?> SetMuteAsync(long userId, string slug, DateTime? until, CancellationToken ct)
+    {
+        // Phase 3C: melded into the caller's RoomMember row. Non-members (and
+        // unknown slugs) get the same 404 as other room-scoped endpoints.
+        var member = await _db.RoomMembers
+            .FirstOrDefaultAsync(m => m.UserId == userId && m.Room.Slug == slug, ct)
+            ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "room not found");
+        member.MutedUntil = until;
+        await _db.SaveChangesAsync(ct);
+        return until;
+    }
+
     public async Task<RoomMembersResponseDto?> GetMembersAsync(long userId, string slug, string? cursor, int limit, CancellationToken ct)
     {
         limit = ClampLimit(limit);
@@ -1324,7 +1338,7 @@ public class RoomsService : IRoomsService
             kind = "call_log";
             preview = TruncatePreview(message.Content, 120);
         }
-        else if (string.IsNullOrWhiteSpace(message.Content) && attachments.Any(a => a.File != null && a.File.DetectedMime.StartsWith("audio/", StringComparison.OrdinalIgnoreCase)))
+        else if (string.IsNullOrWhiteSpace(message.Content) && attachments.Any(a => a.Kind == AttachmentKind.Voice || (a.File != null && a.File.DetectedMime.StartsWith("audio/", StringComparison.OrdinalIgnoreCase))))
         {
             kind = "voice";
             preview = TruncatePreview(attachments[0].OriginalName, 120);
@@ -1768,7 +1782,12 @@ public class NotificationsService : INotificationsService
             query = query.Where(n => !n.IsRead);
 
         if (!string.IsNullOrEmpty(cursor) && TryDecodeCursor(cursor, out var ticks, out var id))
-            query = query.Where(n => n.CreatedAt.Ticks < ticks || (n.CreatedAt.Ticks == ticks && n.Id < id));
+        {
+            // Compare DateTime values (like the rooms cursor), not .Ticks —
+            // EF's SQLite Ticks translation loses precision.
+            var at = new DateTime(ticks, DateTimeKind.Utc);
+            query = query.Where(n => n.CreatedAt < at || (n.CreatedAt == at && n.Id < id));
+        }
 
         var rows = await query
             .OrderByDescending(n => n.CreatedAt).ThenByDescending(n => n.Id)
@@ -2279,6 +2298,7 @@ internal static class MessageQueries
                 Size = a.File.Size,
                 Mime = a.File.DetectedMime,
                 a.Kind,
+                a.Meta,
             })
             .ToListAsync(ct);
 
@@ -2293,6 +2313,7 @@ internal static class MessageQueries
                     Size = a.Size,
                     Mime = a.Mime,
                     Kind = a.Kind,
+                    Meta = ChatRoom.Api.Files.VoiceMeta.Parse(a.Meta),
                 }).ToList());
 
         foreach (var message in list)

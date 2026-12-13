@@ -1,4 +1,6 @@
 using System.IdentityModel.Tokens.Jwt;
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -18,6 +20,9 @@ public interface ITokenService
     Task<TokenResponse> IssueRefreshAsync(User user, string? clientIp, string? userAgent, CancellationToken ct);
     Task<TokenResponse> RotateAsync(string refreshToken, string? clientIp, string? userAgent, CancellationToken ct);
     Task RevokeAsync(string refreshToken, CancellationToken ct);
+    // Phase 4: session (refresh-family) enumeration + revocation.
+    Task<List<SessionDto>> ListSessionsAsync(long userId, Guid? currentFamilyId, CancellationToken ct);
+    Task RevokeSessionAsync(long userId, Guid familyId, CancellationToken ct);
     Task IncrementTokenVersionAsync(long userId, CancellationToken ct);
     Task CloseOtherSessionsAsync(long userId, string? exceptClientId, CancellationToken ct);
 }
@@ -131,6 +136,71 @@ public class TokenService : ITokenService
             stored.RevokedAt = DateTime.UtcNow;
             await _db.SaveChangesAsync(ct);
         }
+    }
+
+    // Phase 4: list active sessions (families with at least one live token),
+    // newest-used first. The caller's own family (from the access token's fam
+    // claim) is flagged current.
+    public async Task<List<SessionDto>> ListSessionsAsync(long userId, Guid? currentFamilyId, CancellationToken ct)
+    {
+        var rows = await _db.RefreshTokens.AsNoTracking()
+            .Where(t => t.UserId == userId).ToListAsync(ct);
+        var now = DateTime.UtcNow;
+        return rows
+            .GroupBy(t => t.FamilyId)
+            .Where(g => g.Any(t => t.RevokedAt == null && t.ExpiresAt > now))
+            .Select(g =>
+            {
+                var latest = g.OrderByDescending(t => t.CreatedAt).First();
+                return new SessionDto
+                {
+                    Id = g.Key,
+                    CreatedAt = g.Min(t => t.CreatedAt),
+                    LastUsedAt = latest.CreatedAt,
+                    UserAgent = latest.UserAgent,
+                    Ip = MaskIp(latest.Ip),
+                    Current = currentFamilyId == g.Key,
+                };
+            })
+            .OrderByDescending(s => s.LastUsedAt)
+            .ToList();
+    }
+
+    // Phase 4: revoke one session family and close its sockets (both managers).
+    // Unknown/not-owned family -> 404 session_not_found.
+    public async Task RevokeSessionAsync(long userId, Guid familyId, CancellationToken ct)
+    {
+        var family = await _db.RefreshTokens
+            .Where(t => t.UserId == userId && t.FamilyId == familyId).ToListAsync(ct);
+        if (family.Count == 0)
+            throw new ApiErrorException(404, "session_not_found");
+
+        var now = DateTime.UtcNow;
+        foreach (var t in family)
+            t.RevokedAt ??= now;
+        await _db.SaveChangesAsync(ct);
+
+        await _userConnections.CloseAllForUserFamilyAsync(userId, familyId.ToString(), ct);
+        await _roomConnections.CloseAllForUserFamilyAsync(userId, familyId.ToString(), ct);
+    }
+
+    // Mask an IP for display: IPv4 -> a.b.c.0, IPv6 -> first 4 hextets + "::".
+    // Unparsable values are dropped (null) rather than echoed.
+    internal static string? MaskIp(string? ip)
+    {
+        if (string.IsNullOrWhiteSpace(ip) || !IPAddress.TryParse(ip.Trim(), out var addr))
+            return null;
+        if (addr.IsIPv4MappedToIPv6) addr = addr.MapToIPv4();
+        var bytes = addr.GetAddressBytes();
+        if (addr.AddressFamily == AddressFamily.InterNetwork && bytes.Length == 4)
+            return $"{bytes[0]}.{bytes[1]}.{bytes[2]}.0";
+        if (addr.AddressFamily == AddressFamily.InterNetworkV6 && bytes.Length == 16)
+        {
+            var hextets = Enumerable.Range(0, 4)
+                .Select(i => ((bytes[2 * i] << 8) | bytes[2 * i + 1]).ToString("x"));
+            return string.Join(":", hextets) + "::";
+        }
+        return null;
     }
 
     public async Task IncrementTokenVersionAsync(long userId, CancellationToken ct)

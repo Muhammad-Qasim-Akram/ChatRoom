@@ -163,6 +163,18 @@ public class TokenResponse
     public string Refresh { get; set; } = "";
 }
 
+// Phase 4: one login session (a refresh-token family).
+// Id is the family id; Ip is masked (IPv4 /24, IPv6 first 4 hextets).
+public class SessionDto
+{
+    public Guid Id { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime LastUsedAt { get; set; }
+    public string? UserAgent { get; set; }
+    public string? Ip { get; set; }
+    public bool Current { get; set; }
+}
+
 public class UserResponse
 {
     public long Id { get; set; }

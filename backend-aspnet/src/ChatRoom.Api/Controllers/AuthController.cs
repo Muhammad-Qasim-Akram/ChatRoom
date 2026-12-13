@@ -13,10 +13,12 @@ namespace ChatRoom.Api.Controllers;
 public class AuthController : ControllerBase
 {
     private readonly IAuthService _auth;
+    private readonly ITokenService _tokens;
     private readonly AuthOptions _authOptions;
-    public AuthController(IAuthService auth, IOptions<AuthOptions> authOptions)
+    public AuthController(IAuthService auth, ITokenService tokens, IOptions<AuthOptions> authOptions)
     {
         _auth = auth;
+        _tokens = tokens;
         _authOptions = authOptions.Value;
     }
 
@@ -62,6 +64,30 @@ public class AuthController : ControllerBase
         var userId = long.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
         await _auth.LogoutAllAsync(userId, ct);
         return Ok(new { message = "all sessions logged out" });
+    }
+
+    // Phase 4: active sessions (refresh-token families) for the caller.
+    // The session matching the access token's fam claim is flagged current.
+    [HttpGet("sessions")]
+    [Authorize]
+    [EnableRateLimiting("auth_sessions")]
+    public async Task<ActionResult<List<SessionDto>>> Sessions(CancellationToken ct)
+    {
+        var userId = long.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        Guid? currentFamily = Guid.TryParse(User.FindFirstValue("fam"), out var fam) ? fam : null;
+        return Ok(await _tokens.ListSessionsAsync(userId, currentFamily, ct));
+    }
+
+    // Phase 4: revoke one session family + close its sockets. 204 on success,
+    // 404 session_not_found for unknown/not-owned ids.
+    [HttpDelete("sessions/{id:guid}")]
+    [Authorize]
+    [EnableRateLimiting("auth_sessions")]
+    public async Task<IActionResult> RevokeSession(Guid id, CancellationToken ct)
+    {
+        var userId = long.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        await _tokens.RevokeSessionAsync(userId, id, ct);
+        return NoContent();
     }
 
     [HttpGet("profile")]

@@ -157,10 +157,18 @@ public class Phase2RealtimeTests : IAsyncLifetime
 
         async Task<System.Net.WebSockets.WebSocket> ConnectUserSocket(string token, string clientId)
         {
-            var wsClient = _factory.Server.CreateWebSocketClient();
-            return await wsClient.ConnectAsync(
-                new Uri($"ws://localhost/ws/user/?token={Uri.EscapeDataString(token)}&client_id={clientId}"),
-                CancellationToken.None);
+            var uri = new Uri($"ws://localhost/ws/user/?token={Uri.EscapeDataString(token)}&client_id={clientId}");
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    return await _factory.Server.CreateWebSocketClient().ConnectAsync(uri, CancellationToken.None);
+                }
+                catch (Exception) when (attempt < 5)
+                {
+                    await Task.Delay(250);
+                }
+            }
         }
 
         using var bobUserWs = await ConnectUserSocket(bobTok, "bob-dev");

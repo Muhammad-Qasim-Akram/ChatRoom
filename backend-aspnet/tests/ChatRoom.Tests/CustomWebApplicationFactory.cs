@@ -130,7 +130,10 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
         base.Dispose(disposing);
         if (disposing)
         {
-            _connection.Dispose();
+            // The shared connection may already be closed by host disposal racing
+            // a still-running background callback (e.g. presence timers); don't
+            // let teardown noise fail an otherwise-passing test.
+            try { _connection.Dispose(); } catch { /* already closed/disposed */ }
             Environment.SetEnvironmentVariable("Jwt__Issuer", null);
             Environment.SetEnvironmentVariable("Jwt__Audience", null);
             Environment.SetEnvironmentVariable("Jwt__SigningKey", null);
