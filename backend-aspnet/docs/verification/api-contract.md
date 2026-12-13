@@ -645,9 +645,9 @@ Defaults for a new account: `discoverable=true`, `add_to_groups=contacts`,
 "Contact" = the two users share a direct room. All enforcement is server-side
 (`PrivacyPolicy` + `RoomsService`); two-account tests are cited per row.
 
-| Setting (target user) | search-users `GET /api/chat/rooms/search-users` | discover previews + members lists (non-member viewer) | Direct room create `POST /rooms` (1 member) | Group add (create w/ members, `POST /{slug}/members`) | Online/peer status | `messages_read` frame |
+| Setting (target user) | search-users `GET /api/chat/rooms/search-users` | discover previews + members lists (all viewers) | Direct room create `POST /rooms` (1 member) | Group add (create w/ members, `POST /{slug}/members`) | Online/peer status | `messages_read` frame |
 |---|---|---|---|---|---|---|
-| `discoverable=false` | Hidden for prefix + exact-email search; **exact username still finds them** | Hidden from `member_previews` (discover) and `GET /{slug}/members` (+ room detail members) when viewer is a non-member and not a contact; co-members still see them. Becoming a contact makes them visible again. | No effect | No effect | No effect | No effect |
+| `discoverable=false` | Hidden for prefix + exact-email search; **exact username still finds them** | Hidden from `member_previews` (discover + room-list previews) and `GET /{slug}/members` (+ room detail members) for **every** caller — including co-members — unless the viewer is the user themselves or their contact (shared direct room). Becoming a contact makes them visible again. | No effect | No effect | No effect | No effect |
 | `add_to_groups=nobody` | No effect | No effect | N/A (direct path uses `require_message_approval`) | **Silently skipped** on both create-with-members and add-members | No effect | No effect |
 | `add_to_groups=contacts` (default) | No effect | No effect | N/A | Added only if already a contact; otherwise silently skipped | No effect | No effect |
 | `add_to_groups=everyone` | No effect | No effect | N/A | Always added (privacy check passes) | No effect | No effect |
@@ -662,6 +662,10 @@ Defaults for a new account: `discoverable=true`, `add_to_groups=contacts`,
   `Matrix_RequireMessageApproval_ContactAllowed_OutsiderBlocked` (contact allowed vs outsider 403),
   `Matrix_ShowOnlineFalse_HiddenInPeerAndMembers` (peer + members `is_online: null`),
   `NonDiscoverable_HiddenFromNonMembers_ButContactsSeeThem` (discover/members hiding + contact exception),
+  `AddendumMemberVisibilityTests.NonDiscoverable_HiddenFromCoMember_UntilContacts` (co-member hiding in
+  members/previews/detail until contacts; self always visible; `member_count` unaffected),
+  `AddendumRoomActivityTests.RoomActivity_MembersOnly_SenderUnreadUnchanged` (addendum A),
+  `AddendumRoomFullTests.JoinAndAdd_Return409RoomFull_WhenAtCap` (addendum C; cap default 500),
   `MarkReadReceiptsTests` (frame sent only when `read_receipts=true`; service-level, both branches).
 
 **Notes / non-goals:**

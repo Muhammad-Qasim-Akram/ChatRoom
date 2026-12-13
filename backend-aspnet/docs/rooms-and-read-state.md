@@ -144,7 +144,8 @@ Response `{ items: [{ name, slug, description, tags, member_count, member_previe
 
 **Member visibility:** `member_previews` here are built for a non-member
 viewer, so members with `discoverable=false` are hidden unless they are the
-viewer's contact (share a direct room). `member_count` still includes them.
+viewer's contact (share a direct room) — the same rule now applies for every
+caller (see Members below). `member_count` still includes them.
 
 ### Join — `POST /api/chat/rooms/{slug}/join/` (Part D)
 
@@ -171,11 +172,13 @@ returned **username** (usernames are unique); invalid cursor → 400.
 `is_online` is `null` when that user's `show_online` is false (caller's own
 entry always shows their real status).
 
-**Member visibility:** when the viewer is **not** a member (possible for public
-rooms), members with `discoverable=false` are omitted unless they are the
-viewer's contact (share a direct room). Co-members see everyone. The same
-filtering applies to the `members` list in `GET /rooms/{slug}` (room detail).
-Member counts are unaffected.
+**Member visibility:** members with `discoverable=false` are hidden from
+**every** caller — including co-members — in member lists, room-detail
+members, and `member_previews` (room-list preview and discover), unless the
+viewer is that user themselves or their contact (share a direct room). The
+same filtering applies to the `members` list in `GET /rooms/{slug}` (room
+detail). Member counts (`member_count`/`members_count`) are unaffected and
+always include hidden members.
 
 ### Add / remove / leave / delete (existing routes, migrated to roles)
 
@@ -197,7 +200,7 @@ Config section `Rooms` (`appsettings.json`, env-overridable e.g. `Rooms__MaxMemb
 
 ```jsonc
 "Rooms": {
-  "MaxMembersPerRoom": 200,
+  "MaxMembersPerRoom": 500,
   "Join":     { "PermitLimit": 10,  "WindowSeconds": 60 },
   "Discover": { "PermitLimit": 30,  "WindowSeconds": 60 },
   "MarkRead": { "PermitLimit": 120, "WindowSeconds": 60 }
