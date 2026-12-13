@@ -171,17 +171,17 @@ public class RoomsService : IRoomsService
             throw new ApiErrorException(StatusCodes.Status409Conflict, "room_full");
     }
 
-    // Step 3 review: a member is hidden from non-member viewers when they are
-    // non-discoverable and not a contact (share a direct room) of the viewer.
-    // Co-members always see everyone. member_count totals are unaffected.
+    // Addendum B: a non-discoverable user who is not a direct-room contact of
+    // the viewer is hidden from member listings (member_previews + members
+    // endpoint + room detail), including on public rooms and including when
+    // the viewer is a co-member. The viewer always sees themselves.
+    // member_count totals are unaffected.
     private async Task<List<RoomMember>> FilterVisibleMembersAsync(List<RoomMember> members, long viewerId, CancellationToken ct)
     {
-        var viewerIsMember = members.Any(m => m.UserId == viewerId);
-        if (viewerIsMember) return members;
-
         var visible = new List<RoomMember>();
         foreach (var m in members)
         {
+            if (m.UserId == viewerId) { visible.Add(m); continue; }
             var discoverable = m.User.Settings?.Discoverable ?? true;
             if (discoverable || await _privacy.AreContactsAsync(viewerId, m.UserId, ct))
                 visible.Add(m);
@@ -495,7 +495,7 @@ public class RoomsService : IRoomsService
         var dto = await GetDtoByIdAsync(userId, room.Id, ct);
         
         // Get members for the room (explicit join rows). Same visibility rule as
-        // the members endpoint: non-members don't see non-discoverable non-contacts.
+        // the members endpoint: non-discoverable non-contacts of the caller are hidden.
         var memberRows = await _db.RoomMembers.AsNoTracking()
             .Include(m => m.User).ThenInclude(u => u.Profile)
             .Include(m => m.User).ThenInclude(u => u.Settings)
@@ -922,6 +922,28 @@ public class RoomsService : IRoomsService
                 .GroupBy(m => m.RoomId)
                 .ToDictionary(g => g.Key, g => g.ToList());
 
+            // Addendum B (preview path): member_previews hides non-discoverable
+            // non-contacts of the caller. One batched contacts query, and only
+            // when hidden candidates exist (keeps the constant-query property).
+            var hiddenCandidateIds = allMembers
+                .Where(m => m.UserId != userId && !(m.User.Settings?.Discoverable ?? true))
+                .Select(m => m.UserId).Distinct().ToList();
+            var contactIds = new HashSet<long>();
+            if (hiddenCandidateIds.Count > 0)
+            {
+                var ids = await _db.RoomMembers.AsNoTracking()
+                    .Where(m => m.Room.RoomType == RoomTypes.Direct
+                        && m.Room.RoomMembers.Any(x => x.UserId == userId)
+                        && hiddenCandidateIds.Contains(m.UserId))
+                    .Select(m => m.UserId)
+                    .ToListAsync(ct);
+                contactIds = ids.ToHashSet();
+            }
+            bool IsVisiblePreview(RoomMember m) =>
+                m.UserId == userId
+                || (m.User.Settings?.Discoverable ?? true)
+                || contactIds.Contains(m.UserId);
+
             var lastIds = page.Where(r => r.LastMessageId is not null)
                 .Select(r => r.LastMessageId!.Value).ToList();
             var lastMessages = await _db.Messages.AsNoTracking()
@@ -989,10 +1011,12 @@ public class RoomsService : IRoomsService
                 var previews = new List<MemberPreviewDto>();
                 if (!isDirect)
                 {
-                    // Viewer is a member of every room in this list, so all
-                    // co-members are visible (see FilterVisibleMembersAsync).
-                    var selected = members.Where(m => m.UserId != userId).Take(3).ToList();
-                    if (selected.Count == 0) selected = members.Take(3).ToList();
+                    // Addendum B: hide non-discoverable non-contacts from the
+                    // caller's previews (see FilterVisibleMembersAsync);
+                    // member_count still reflects the full member list.
+                    var visibleMembers = members.Where(IsVisiblePreview).ToList();
+                    var selected = visibleMembers.Where(m => m.UserId != userId).Take(3).ToList();
+                    if (selected.Count == 0) selected = visibleMembers.Take(3).ToList();
                     previews = selected.Select(m => new MemberPreviewDto
                     {
                         Username = m.User.Username,
@@ -1266,8 +1290,8 @@ public class RoomsService : IRoomsService
             .Where(m => m.RoomId == room.Id)
             .ToListAsync(ct);
 
-        // Step 3 review: hide non-discoverable non-contacts from non-members
-        // (public rooms are viewable by non-members).
+        // Addendum B: hide non-discoverable non-contacts of the caller
+        // (public rooms are viewable by non-members; rule applies to all callers).
         members = await FilterVisibleMembersAsync(members, userId, ct);
 
         var ordered = members

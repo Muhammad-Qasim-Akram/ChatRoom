@@ -38,7 +38,7 @@ public class PasswordResetOptions
 // Phase 1 hardening adds Search/Profile (user search + profile lookup).
 public class RoomsOptions
 {
-    public int MaxMembersPerRoom { get; set; } = 200;
+    public int MaxMembersPerRoom { get; set; } = 500;
     public RateLimitPolicy Join { get; set; } = new() { PermitLimit = 10, WindowSeconds = 60 };
     public RateLimitPolicy Discover { get; set; } = new() { PermitLimit = 30, WindowSeconds = 60 };
     public RateLimitPolicy MarkRead { get; set; } = new() { PermitLimit = 120, WindowSeconds = 60 };

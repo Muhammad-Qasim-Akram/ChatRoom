@@ -284,11 +284,26 @@ public class Step3ReviewIntegrationTests : IAsyncLifetime
             .Select(m => m.GetProperty("username").GetString()).ToList();
         Assert.DoesNotContain("bob", daveNames);
 
-        // Co-member (alice) sees bob.
+        // Addendum B: even a co-member caller (alice, the room creator) does
+        // NOT see bob — bob is non-discoverable and not alice's contact.
         var aliceMembers = await (await alice.GetAsync("/api/chat/rooms/clubhouse/members/"))
             .Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Contains("bob", aliceMembers.GetProperty("items").EnumerateArray()
+        Assert.DoesNotContain("bob", aliceMembers.GetProperty("items").EnumerateArray()
             .Select(m => m.GetProperty("username").GetString()));
+        Assert.Contains("alice", aliceMembers.GetProperty("items").EnumerateArray()
+            .Select(m => m.GetProperty("username").GetString()));
+
+        // member_previews in alice's own room list hides bob too.
+        var alicePreview = await (await alice.GetAsync("/api/chat/rooms/preview"))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        var club = alicePreview.GetProperty("items").EnumerateArray()
+            .Single(i => i.GetProperty("slug").GetString() == "clubhouse");
+        var alicePreviews = club.GetProperty("member_previews").EnumerateArray()
+            .Select(p => p.GetProperty("username").GetString()).ToList();
+        Assert.DoesNotContain("bob", alicePreviews);
+        Assert.Contains("carol", alicePreviews);
+        // member_count is a total: hiding does not change it.
+        Assert.Equal(3, club.GetProperty("member_count").GetInt32());
 
         // Once dave is bob's contact (direct room), bob becomes visible to dave.
         var direct = await dave.PostAsJsonAsync("/api/chat/rooms/", new { members = new[] { "bob" } });
@@ -296,6 +311,14 @@ public class Step3ReviewIntegrationTests : IAsyncLifetime
         var daveMembers2 = await (await dave.GetAsync("/api/chat/rooms/clubhouse/members/"))
             .Content.ReadFromJsonAsync<JsonElement>();
         Assert.Contains("bob", daveMembers2.GetProperty("items").EnumerateArray()
+            .Select(m => m.GetProperty("username").GetString()));
+
+        // Once alice is bob's contact too, bob appears for alice as well.
+        var aliceDirect = await alice.PostAsJsonAsync("/api/chat/rooms/", new { members = new[] { "bob" } });
+        aliceDirect.EnsureSuccessStatusCode();
+        var aliceMembers2 = await (await alice.GetAsync("/api/chat/rooms/clubhouse/members/"))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains("bob", aliceMembers2.GetProperty("items").EnumerateArray()
             .Select(m => m.GetProperty("username").GetString()));
     }
 
