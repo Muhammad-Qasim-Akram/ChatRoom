@@ -215,28 +215,69 @@ public class RealtimeService : IRealtimeService
             });
         }
 
-        // Create a Notification for every room member except the sender (bulk_create).
-        // Phase 3B/3C: users blocked with the sender get nothing. (Phase 3C replaces
-        // this block with coalescing + mention/mute/settings-aware fan-out.)
+        // Phase 3C notification fan-out (inside the send transaction):
+        // - coalesce unread "message" notifications to <=1 per (recipient, room)
+        //   with payload.count;
+        // - @mentions (max 10, room members only) always notify as "mention";
+        // - muted rooms suppress message/reaction (mentions still notify);
+        // - notify_mentions_only suppresses plain messages;
+        // - blocked pairs get nothing (Phase 3B).
         var blockedWithSender = await BlocksService.BlockedWithAsync(_db, user.Id, ct);
-        var recipients = await _db.Rooms
-            .Where(r => r.Id == room.Id)
-            .SelectMany(r => r.RoomMembers)
-            .Where(u => u.UserId != user.Id && !blockedWithSender.Contains(u.UserId))
+        var memberRows = await _db.RoomMembers.AsNoTracking()
+            .Where(m => m.RoomId == room.Id && m.UserId != user.Id)
+            .Select(m => new { m.UserId, m.MutedUntil, Username = m.User.Username })
             .ToListAsync(ct);
+        memberRows = memberRows.Where(m => !blockedWithSender.Contains(m.UserId)).ToList();
 
-        if (recipients.Count > 0)
+        if (memberRows.Count > 0)
         {
+            var memberIds = memberRows.Select(m => m.UserId).ToList();
+            var mentionsOnlyIds = (await _db.UserSettings.AsNoTracking()
+                .Where(s => memberIds.Contains(s.UserId) && s.NotifyMentionsOnly)
+                .Select(s => s.UserId).ToListAsync(ct)).ToHashSet();
+            var mentionedIds = ParseMentions(content, memberRows.Select(m => (m.UserId, m.Username)));
             var preview = $"{user.Username}: {Truncate(content, 80)}";
-            _db.Notifications.AddRange(recipients.Select(member => new Notification
+            var nowN = DateTime.UtcNow;
+
+            foreach (var member in memberRows)
             {
-                RecipientId = member.UserId,
-                SenderId = user.Id,
-                NotifType = Notification.TypeMessage,
-                Preview = preview,
-                RoomId = room.Id,
-                CreatedAt = DateTime.UtcNow,
-            }));
+                var muted = member.MutedUntil is { } mu && mu > nowN;
+                var isMentioned = mentionedIds.Contains(member.UserId);
+
+                if (isMentioned)
+                {
+                    _db.Notifications.Add(NotificationFactory.Create(
+                        member.UserId, user.Id, Notification.TypeMention, preview, room.Id,
+                        new { room_slug = room.Slug, message_id = message.Id, sender_username = user.Username }));
+                }
+
+                if (mentionsOnlyIds.Contains(member.UserId) || muted) continue;
+
+                var existing = await _db.Notifications.FirstOrDefaultAsync(n =>
+                    n.RecipientId == member.UserId && n.RoomId == room.Id
+                    && n.Type == Notification.TypeMessage && !n.IsRead, ct);
+                if (existing is not null)
+                {
+                    var count = PayloadCount(existing.Payload) + 1;
+                    existing.SenderId = user.Id;
+                    existing.ActorId = user.Id;
+                    existing.Preview = preview.Length > 200 ? preview[..200] : preview;
+                    existing.CreatedAt = nowN;
+                    existing.Payload = NotificationFactory.PayloadJson(new
+                    {
+                        room_slug = room.Slug,
+                        count,
+                        last_message_id = message.Id,
+                        sender_username = user.Username,
+                    });
+                }
+                else
+                {
+                    _db.Notifications.Add(NotificationFactory.Create(
+                        member.UserId, user.Id, Notification.TypeMessage, preview, room.Id,
+                        new { room_slug = room.Slug, count = 1, last_message_id = message.Id, sender_username = user.Username }));
+                }
+            }
             await _db.SaveChangesAsync(ct);
         }
 
@@ -425,6 +466,9 @@ public class RealtimeService : IRealtimeService
         }
         await _db.SaveChangesAsync(ct);
 
+        if (action == "added")
+            await NotifyReactionAsync(user, room, messageId, message.SenderId, emoji, ct);
+
         return JsonSerializer.Serialize(new
         {
             type = "reaction",
@@ -603,6 +647,61 @@ public class RealtimeService : IRealtimeService
             result.Add(new Dtos.PresenceDto { Username = user.Username, IsOnline = online });
         }
         return result;
+    }
+
+    // Phase 3C: @username mentions — room members only (caller's list), max 10,
+    // in order of appearance. The sender is never in the member list.
+    private static HashSet<long> ParseMentions(string content, IEnumerable<(long UserId, string Username)> members)
+    {
+        var byUsername = members.ToDictionary(
+            m => m.Username.ToLowerInvariant(), m => m.UserId, StringComparer.OrdinalIgnoreCase);
+        var result = new HashSet<long>();
+        foreach (Match match in Regex.Matches(content ?? "", @"@([A-Za-z0-9_.-]{2,150})"))
+        {
+            if (result.Count >= 10) break;
+            if (byUsername.TryGetValue(match.Groups[1].Value.ToLowerInvariant(), out var id))
+                result.Add(id);
+        }
+        return result;
+    }
+
+    private static int PayloadCount(string? payload)
+    {
+        if (string.IsNullOrWhiteSpace(payload)) return 1;
+        try
+        {
+            using var doc = JsonDocument.Parse(payload);
+            return doc.RootElement.TryGetProperty("count", out var c) && c.TryGetInt32(out var n) ? n : 1;
+        }
+        catch (JsonException)
+        {
+            return 1;
+        }
+    }
+
+    // Phase 3C: reaction notifications go to the message sender, suppressed for
+    // self-reactions, blocked pairs, muted rooms, and mentions-only recipients.
+    internal async Task NotifyReactionAsync(User reactor, Room room, long messageId, long messageSenderId, string emoji, CancellationToken ct)
+    {
+        if (messageSenderId == reactor.Id) return;
+        if (await BlocksService.IsBlockedEitherWayAsync(_db, reactor.Id, messageSenderId, ct)) return;
+
+        var member = await _db.RoomMembers.AsNoTracking()
+            .Where(m => m.RoomId == room.Id && m.UserId == messageSenderId)
+            .Select(m => new { m.MutedUntil })
+            .FirstOrDefaultAsync(ct);
+        if (member is not null && member.MutedUntil is { } mu && mu > DateTime.UtcNow) return;
+
+        var mentionsOnly = (await _db.UserSettings.AsNoTracking()
+            .Where(s => s.UserId == messageSenderId).Select(s => (bool?)s.NotifyMentionsOnly)
+            .FirstOrDefaultAsync(ct)) ?? false;
+        if (mentionsOnly) return;
+
+        _db.Notifications.Add(NotificationFactory.Create(
+            messageSenderId, reactor.Id, Notification.TypeReaction,
+            $"{reactor.Username} reacted {emoji} to your message", room.Id,
+            new { room_slug = room.Slug, message_id = messageId, emoji }));
+        await _db.SaveChangesAsync(ct);
     }
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];

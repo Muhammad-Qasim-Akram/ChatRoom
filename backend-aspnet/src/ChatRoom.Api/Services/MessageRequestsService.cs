@@ -114,7 +114,16 @@ public sealed class MessageRequestsService : IMessageRequestsService
             return Map(winner, await UsernameAsync(winner.FromUserId, ct), target.Username);
         }
 
-        return Map(request, await UsernameAsync(fromUserId, ct), target.Username);
+        // Phase 3C: notify the recipient (message_request is allowed even for
+        // notify_mentions_only users).
+        var fromUsername = await UsernameAsync(fromUserId, ct);
+        _db.Notifications.Add(NotificationFactory.Create(
+            target.Id, fromUserId, Notification.TypeMessageRequest,
+            $"{fromUsername} sent you a message request", null,
+            new { request_id = request.Id, from_username = fromUsername }));
+        await _db.SaveChangesAsync(ct);
+
+        return Map(request, fromUsername, target.Username);
     }
 
     public async Task<List<MessageRequestDto>> ListAsync(long userId, string? direction, CancellationToken ct)
@@ -156,7 +165,17 @@ public sealed class MessageRequestsService : IMessageRequestsService
         await _db.SaveChangesAsync(ct);
 
         // Race-safe: CreateDirectAsync returns the existing room on pair_key conflict.
-        return await _rooms.CreateDirectBetweenAsync(userId, request.FromUserId, ct);
+        var roomDto = await _rooms.CreateDirectBetweenAsync(userId, request.FromUserId, ct);
+
+        // Phase 3C: notify the original sender that their request was accepted.
+        var accepterName = await UsernameAsync(userId, ct);
+        _db.Notifications.Add(NotificationFactory.Create(
+            request.FromUserId, userId, Notification.TypeRequestAccepted,
+            $"{accepterName} accepted your message request", roomDto.Id == 0 ? null : roomDto.Id,
+            new { request_id = request.Id, room_slug = roomDto.Slug, from_username = accepterName }));
+        await _db.SaveChangesAsync(ct);
+
+        return roomDto;
     }
 
     public async Task<MessageRequestDto> DeclineAsync(long userId, long requestId, CancellationToken ct)

@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
 
 namespace ChatRoom.Api.Dtos;
 
@@ -55,11 +56,23 @@ public class NotificationDto
 {
     public long Id { get; set; }
     public string SenderUsername { get; set; } = "";
-    public string NotifType { get; set; } = "";   // "notif_type"
+    public string NotifType { get; set; } = "";   // "notif_type" (legacy, mirrors type)
     public string Preview { get; set; } = "";
     public string? RoomSlug { get; set; }         // "room_slug" (nullable)
     public bool IsRead { get; set; }              // "is_read"
     public DateTime CreatedAt { get; set; }
+    // Phase 3C additions (additive).
+    public string Type { get; set; } = "message";
+    public JsonElement? Payload { get; set; }
+    public long? ActorId { get; set; }
+    public string? ActorUsername { get; set; }
+    public DateTime? ReadAt { get; set; }
+}
+
+public class NotificationListResponseDto
+{
+    public List<NotificationDto> Items { get; set; } = new();
+    public string? NextCursor { get; set; }
 }
 
 public class UserProfileDto
@@ -197,6 +210,7 @@ public class RoomListItemDto
     public LastMessagePreviewDto? LastMessage { get; set; }
     public DateTime? LastMessageAt { get; set; }
     public int UnreadCount { get; set; }
+    public bool Muted { get; set; } // Phase 3C: caller's mute on this room is active
     public PeerDto? Peer { get; set; } // For direct rooms only
     public List<MemberPreviewDto> MemberPreviews { get; set; } = new(); // For non-direct rooms, up to 3
 }

@@ -620,15 +620,11 @@ public class RoomsService : IRoomsService
             
             foreach (var u in added)
             {
-                var notification = new Notification
-                {
-                    RecipientId = u.Id,
-                    SenderId = userId,
-                    NotifType = Notification.TypeMessage,
-                    Preview = $"You were added to {room.Name}",
-                    RoomId = room.Id,
-                    CreatedAt = DateTime.UtcNow,
-                };
+                // Phase 3C: canonical added_to_room type (+ legacy column in sync).
+                var notification = NotificationFactory.Create(
+                    u.Id, userId, Notification.TypeAddedToRoom,
+                    $"You were added to {room.Name}", room.Id,
+                    new { room_slug = room.Slug });
                 _db.Notifications.Add(notification);
             }
             await _db.SaveChangesAsync(ct);
@@ -1019,6 +1015,7 @@ public class RoomsService : IRoomsService
                     UnreadCount = viewerMember is null
                         ? 0
                         : unreadRows.Count(r => r.RoomId == room.Id && r.Id > threshold),
+                    Muted = viewerMember?.MutedUntil is { } mutedUntil && mutedUntil > DateTime.UtcNow,
                     Peer = peer,
                     MemberPreviews = previews,
                 });
@@ -1429,6 +1426,7 @@ public class RoomsService : IRoomsService
             LastMessage = await BuildLastMessagePreviewAsync(room, ct),
             LastMessageAt = room.LastMessageAt,
             UnreadCount = member is null ? 0 : await CountUnreadAsync(room.Id, userId, member.LastReadMessageId, ct),
+            Muted = member?.MutedUntil is { } mutedUntil && mutedUntil > DateTime.UtcNow,
             Peer = peer,
             MemberPreviews = isDirect ? new List<MemberPreviewDto>() : await GetMemberPreviewsAsync(room.Id, userId, ct),
         };
@@ -1622,6 +1620,33 @@ public class ReactionsService : IReactionsService
         _db.MessageReactions.Add(reaction);
         await _db.SaveChangesAsync(ct);
 
+        // Phase 3C: notify the message sender (suppressed for self/blocked/muted/
+        // mentions-only recipients, mirroring the WebSocket path).
+        if (message.SenderId != userId
+            && !await BlocksService.IsBlockedEitherWayAsync(_db, userId, message.SenderId, ct))
+        {
+            var recipientMember = await _db.RoomMembers.AsNoTracking()
+                .Where(m => m.RoomId == message.RoomId && m.UserId == message.SenderId)
+                .Select(m => new { m.MutedUntil })
+                .FirstOrDefaultAsync(ct);
+            var muted = recipientMember?.MutedUntil is { } mu && mu > DateTime.UtcNow;
+            var mentionsOnly = (await _db.UserSettings.AsNoTracking()
+                .Where(s => s.UserId == message.SenderId).Select(s => (bool?)s.NotifyMentionsOnly)
+                .FirstOrDefaultAsync(ct)) ?? false;
+            if (!muted && !mentionsOnly)
+            {
+                var reactorName = await _db.Users.AsNoTracking()
+                    .Where(u => u.Id == userId).Select(u => u.Username).FirstOrDefaultAsync(ct) ?? "";
+                var slug = await _db.Rooms.AsNoTracking()
+                    .Where(r => r.Id == message.RoomId).Select(r => r.Slug).FirstOrDefaultAsync(ct) ?? "";
+                _db.Notifications.Add(NotificationFactory.Create(
+                    message.SenderId, userId, Notification.TypeReaction,
+                    $"{reactorName} reacted {emoji} to your message", message.RoomId,
+                    new { room_slug = slug, message_id = messageId, emoji }));
+                await _db.SaveChangesAsync(ct);
+            }
+        }
+
         var dto = new MessageReactionDto
         {
             Id = reaction.Id,
@@ -1637,9 +1662,45 @@ public class ReactionsService : IReactionsService
 
 // ============================ NOTIFICATIONS ============================
 
+// Phase 3C factory: every new notification sets Type + legacy NotifType in sync,
+// the actor, and a serialized jsonb payload.
+public static class NotificationFactory
+{
+    public static readonly System.Text.Json.JsonSerializerOptions PayloadOptions = new()
+    {
+        PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.SnakeCaseLower,
+    };
+
+    public static string PayloadJson(object payload) =>
+        System.Text.Json.JsonSerializer.Serialize(payload, PayloadOptions);
+
+    public static Notification Create(long recipientId, long actorId, string type, string preview, long? roomId, object? payload)
+    {
+        var truncated = preview.Length > 200 ? preview[..200] : preview;
+        return new Notification
+        {
+            RecipientId = recipientId,
+            SenderId = actorId,
+            ActorId = actorId,
+            Type = type,
+            NotifType = type,
+            Preview = truncated,
+            RoomId = roomId,
+            Payload = payload is null ? null : PayloadJson(payload),
+            IsRead = false,
+            ReadAt = null,
+            CreatedAt = DateTime.UtcNow,
+        };
+    }
+}
+
 public interface INotificationsService
 {
     Task<List<NotificationDto>> ListUnreadAsync(long userId, CancellationToken ct);
+    Task<NotificationListResponseDto> ListPagedAsync(long userId, string? cursor, int limit, bool unreadOnly, CancellationToken ct);
+    Task<NotificationDto> MarkReadAsync(long userId, long notificationId, CancellationToken ct);
+    Task DeleteAsync(long userId, long notificationId, CancellationToken ct);
+    Task<int> ClearAsync(long userId, CancellationToken ct);
     Task MarkAllReadAsync(long userId, CancellationToken ct);
     Task<int> UnreadCountAsync(long userId, CancellationToken ct);
 }
@@ -1657,29 +1718,124 @@ public class NotificationsService : INotificationsService
                   || n.Room.RoomType == RoomTypes.Public
                   || n.Room.RoomMembers.Any(u => u.UserId == userId));
 
+    private static NotificationDto Map(Notification n)
+    {
+        System.Text.Json.JsonElement? payload = null;
+        if (!string.IsNullOrWhiteSpace(n.Payload))
+        {
+            try { payload = System.Text.Json.JsonDocument.Parse(n.Payload).RootElement.Clone(); }
+            catch (System.Text.Json.JsonException) { payload = null; }
+        }
+        if (payload is null && n.Type == Notification.TypeMessage)
+        {
+            // Legacy rows (and pre-migration test data) coalesce to count=1.
+            payload = System.Text.Json.JsonDocument.Parse("{\"count\":1}").RootElement.Clone();
+        }
+        return new NotificationDto
+        {
+            Id = n.Id,
+            SenderUsername = n.Sender?.Username ?? "",
+            NotifType = n.NotifType,
+            Preview = n.Preview,
+            RoomSlug = n.Room?.Slug,
+            IsRead = n.IsRead,
+            CreatedAt = n.CreatedAt,
+            Type = string.IsNullOrEmpty(n.Type) ? n.NotifType : n.Type,
+            Payload = payload,
+            ActorId = n.ActorId ?? n.SenderId,
+            ActorUsername = n.Actor?.Username ?? n.Sender?.Username,
+            ReadAt = n.ReadAt,
+        };
+    }
+
+    private IQueryable<Notification> WithRelations() => _db.Notifications.AsNoTracking()
+        .Include(n => n.Sender).Include(n => n.Actor).Include(n => n.Room);
+
     public async Task<List<NotificationDto>> ListUnreadAsync(long userId, CancellationToken ct)
     {
-        return await Accessible(_db.Notifications.AsNoTracking()
+        var rows = await Accessible(WithRelations()
             .Where(n => n.RecipientId == userId && !n.IsRead), userId)
-            .OrderByDescending(n => n.CreatedAt)
-            .Select(n => new NotificationDto
-            {
-                Id = n.Id,
-                SenderUsername = n.Sender.Username,
-                NotifType = n.NotifType,
-                Preview = n.Preview,
-                RoomSlug = n.Room != null ? n.Room.Slug : null,
-                IsRead = n.IsRead,
-                CreatedAt = n.CreatedAt,
-            })
+            .OrderByDescending(n => n.CreatedAt).ThenByDescending(n => n.Id)
             .ToListAsync(ct);
+        return rows.Select(Map).ToList();
     }
+
+    public async Task<NotificationListResponseDto> ListPagedAsync(long userId, string? cursor, int limit, bool unreadOnly, CancellationToken ct)
+    {
+        var take = Math.Clamp(limit, 1, 100);
+        var query = Accessible(WithRelations().Where(n => n.RecipientId == userId), userId);
+        if (unreadOnly)
+            query = query.Where(n => !n.IsRead);
+
+        if (!string.IsNullOrEmpty(cursor) && TryDecodeCursor(cursor, out var ticks, out var id))
+            query = query.Where(n => n.CreatedAt.Ticks < ticks || (n.CreatedAt.Ticks == ticks && n.Id < id));
+
+        var rows = await query
+            .OrderByDescending(n => n.CreatedAt).ThenByDescending(n => n.Id)
+            .Take(take + 1)
+            .ToListAsync(ct);
+
+        var hasMore = rows.Count > take;
+        var page = hasMore ? rows.Take(take).ToList() : rows;
+        return new NotificationListResponseDto
+        {
+            Items = page.Select(Map).ToList(),
+            NextCursor = hasMore && page.Count > 0
+                ? Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($"{page[^1].CreatedAt.Ticks}:{page[^1].Id}"))
+                : null,
+        };
+    }
+
+    private static bool TryDecodeCursor(string cursor, out long ticks, out long id)
+    {
+        ticks = 0; id = 0;
+        try
+        {
+            var raw = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(cursor));
+            var parts = raw.Split(':');
+            return parts.Length == 2 && long.TryParse(parts[0], out ticks) && long.TryParse(parts[1], out id);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    public async Task<NotificationDto> MarkReadAsync(long userId, long notificationId, CancellationToken ct)
+    {
+        var row = await _db.Notifications
+            .Include(n => n.Sender).Include(n => n.Actor).Include(n => n.Room)
+            .FirstOrDefaultAsync(n => n.Id == notificationId && n.RecipientId == userId, ct)
+            ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "notification_not_found");
+        if (!row.IsRead)
+        {
+            row.IsRead = true;
+            row.ReadAt = DateTime.UtcNow;
+            await _db.SaveChangesAsync(ct);
+        }
+        return Map(row);
+    }
+
+    public async Task DeleteAsync(long userId, long notificationId, CancellationToken ct)
+    {
+        var row = await _db.Notifications
+            .FirstOrDefaultAsync(n => n.Id == notificationId && n.RecipientId == userId, ct)
+            ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "notification_not_found");
+        _db.Notifications.Remove(row);
+        await _db.SaveChangesAsync(ct);
+    }
+
+    public async Task<int> ClearAsync(long userId, CancellationToken ct) =>
+        await _db.Notifications.Where(n => n.RecipientId == userId).ExecuteDeleteAsync(ct);
 
     public async Task MarkAllReadAsync(long userId, CancellationToken ct)
     {
+        var now = DateTime.UtcNow;
         await _db.Notifications
             .Where(n => n.RecipientId == userId && !n.IsRead)
-            .ExecuteUpdateAsync(s => s.SetProperty(n => n.IsRead, true), ct);
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(n => n.IsRead, true)
+                .SetProperty(n => n.ReadAt, now), ct);
     }
 
     public Task<int> UnreadCountAsync(long userId, CancellationToken ct)
