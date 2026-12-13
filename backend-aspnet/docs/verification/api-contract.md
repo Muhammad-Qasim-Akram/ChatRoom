@@ -675,25 +675,26 @@ Defaults for a new account: `discoverable=true`, `add_to_groups=contacts`,
 
 ## PostgreSQL Concurrency Tests
 
-**Status:** ❌ NOT RUN
+**Status:** ✅ RUN — 4/4 passed (2026-12-13, local PostgreSQL 18)
 
-**Reason:** 
-- Docker not available in environment (`docker` command not found)
-- Local PostgreSQL 18 installed but password-protected (no admin rights to reset)
-- `TestPostgres__ConnectionString` environment variable not set
-
-**Expected behavior when run:**
+**Run:**
 ```
-TestPostgres__ConnectionString=Host=localhost;Database=postgres;Username=postgres;Password=... dotnet test --filter PostgresConcurrencyTests
+$env:TestPostgres__ConnectionString = "Host=localhost;Database=<any>;Username=postgres;Password=<pw>"
+dotnet test --filter PostgresConcurrencyTests
 ```
+The suite rewrites the database to its throwaway `chatroom_test`, builds the
+schema from the real EF migrations, and drops the schema after each test.
+A live API smoke test was also run against a fresh Postgres database
+(startup migrations applied all 18 migrations): register → login → profile →
+create room → preview → sessions → WS ticket connect → ping/pong all passed.
 
 **Tests:**
 1. `Delete_OrphanedFile_Concurrent` - Verifies file deletion race handling
-2. `Dedup_ConcurrentUploads` - Verifies deduplication under concurrency  
+2. `Dedup_ConcurrentUploads` - Verifies deduplication under concurrency
 3. `PossessionCheck_Concurrent` - Verifies possession check race handling
 4. `ZeroSince_Cleanup` - Verifies orphan cleanup timing
 
-**Note:** These tests require real PostgreSQL for row-level locking (`SELECT ... FOR UPDATE`). SQLite in-memory tests cannot exercise this behavior, hence the separate test suite.
+**Note:** These tests require real PostgreSQL for row-level locking (`SELECT ... FOR UPDATE`). SQLite in-memory tests cannot exercise this behavior, hence the separate test suite. (2026-12-13: seed users in this suite now set `NormalizedUsername`/`NormalizedEmail`; both defaulted to `""` and collided on the unique index.)
 
 **Error when run without connection string:**
 ```
@@ -717,7 +718,7 @@ No PostgreSQL connection string. Set TestPostgres__ConnectionString to a restore
 | Fix 1: #token= fragment | ✅ PASS | AuthService line 374 |
 | Fix 2: POST validate | ✅ PASS | AuthController lines 148, 166 |
 | Fix 3: Forgot-password limits | ✅ PASS | 60s cooldown, 5 sent/day, only sent emails counted |
-| PostgresConcurrencyTests | ❌ NOT RUN | No Docker/Postgres access |
+| PostgresConcurrencyTests | ✅ PASS (4/4, 2026-12-13) | `PostgresConcurrencyTests` |
 
 ---
 

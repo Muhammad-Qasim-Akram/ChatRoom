@@ -91,6 +91,7 @@ public class PostgresConcurrencyTests : IAsyncLifetime
         var user = new User
         {
             Username = "race_user", Email = "race@x.com", Password = "x",
+            NormalizedUsername = "RACE_USER", NormalizedEmail = "RACE@X.COM",
             IsActive = true, DateJoined = DateTime.UtcNow,
         };
         db.Users.Add(user);
@@ -325,6 +326,8 @@ public class PostgresConcurrencyTests : IAsyncLifetime
                 Username = "race_call_user",
                 Email = "race-call@x.com",
                 Password = "x",
+                NormalizedUsername = "RACE_CALL_USER",
+                NormalizedEmail = "RACE-CALL@X.COM",
                 IsActive = true,
                 DateJoined = DateTime.UtcNow,
             };
