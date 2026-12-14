@@ -338,13 +338,31 @@ builder.Services.AddScoped<ITokenVersionCache, TokenVersionCache>();
 // Email services
 builder.Services.AddSingleton<IEmailQueue, ChannelEmailQueue>();
 builder.Services.AddHostedService<EmailBackgroundService>();
-if (builder.Environment.IsDevelopment())
+var emailOptions = builder.Configuration.GetSection("Email").Get<EmailOptions>() ?? new EmailOptions();
+var smtpValues = new Dictionary<string, string?>
 {
-    builder.Services.AddSingleton<IEmailSender, ConsoleEmailSender>();
+    ["Email:Host"] = emailOptions.Host,
+    ["Email:User"] = emailOptions.User,
+    ["Email:Password"] = emailOptions.Password,
+    ["Email:From"] = emailOptions.From,
+};
+var missingSmtpValues = smtpValues
+    .Where(kv => string.IsNullOrWhiteSpace(kv.Value))
+    .Select(kv => kv.Key)
+    .ToArray();
+if (missingSmtpValues.Length == 0)
+{
+    builder.Services.AddSingleton<IEmailSender, SmtpEmailSender>();
+}
+else if (missingSmtpValues.Length < smtpValues.Count)
+{
+    throw new InvalidOperationException(
+        $"Incomplete SMTP configuration. Missing: {string.Join(", ", missingSmtpValues)}. " +
+        "Set Email:Host, Email:User, Email:Password, and Email:From together via user-secrets or environment variables.");
 }
 else
 {
-    builder.Services.AddSingleton<IEmailSender, SmtpEmailSender>();
+    builder.Services.AddSingleton<IEmailSender, ConsoleEmailSender>();
 }
 
 // Chat services (rooms, messages, reactions, notifications, profile).

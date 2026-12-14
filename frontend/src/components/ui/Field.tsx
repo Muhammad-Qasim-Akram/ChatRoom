@@ -4,7 +4,7 @@ import { Eye, EyeOff } from 'lucide-react';
 interface FieldProps extends React.InputHTMLAttributes<HTMLInputElement> {
   label: string;
   error?: string | null;
-  hint?: string | null;
+  hint?: React.ReactNode | null;
   icon?: React.ReactNode;
   trailing?: React.ReactNode;
   passwordToggle?: boolean;
@@ -36,7 +36,6 @@ export function Field({
       onClick={() => setVisible((value) => !value)}
       aria-label={visible ? 'Hide password' : 'Show password'}
       aria-pressed={visible}
-      tabIndex={-1}
     >
       {visible ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
     </button>
