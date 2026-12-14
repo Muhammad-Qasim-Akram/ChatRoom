@@ -19,6 +19,12 @@ using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Load user secrets in every environment (CreateBuilder only adds them in
+// Development). On a deployed server no secrets file exists, so this is a
+// no-op there; locally it lets a Production run use the same secrets
+// (Jwt:SigningKey, ConnectionStrings:Default, Email:*, ...) without env vars.
+builder.Configuration.AddUserSecrets<Program>();
+
 // ---------------------------------------------------------------------------
 // SERVICES (dependency injection container).
 // In Django you "import" things and they are globally available; in ASP.NET you
