@@ -31,7 +31,7 @@ export const discoverRooms = (q = '', cursor?: string | null, limit = 30) =>
     params: { ...(q ? { q } : {}), ...(cursor ? { cursor } : {}), limit },
   });
 
-export const createRoom = (name: string, type?: string | null, members?: string[] | null) =>
+export const createRoom = (name: string | null, type?: string | null, members?: string[] | null) =>
   api.post<RoomDto>('/chat/rooms', { name, type, members });
 
 export const updateRoom = (slug: string, data: { name?: string | null; description?: string | null; tags?: string[] | null }) =>

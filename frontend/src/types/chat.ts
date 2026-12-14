@@ -143,6 +143,11 @@ export interface RoomMembersResponseDto {
   next_cursor: string | null;
 }
 
+export interface CreateMessageRequestRequest {
+  to_username: string;
+  first_message?: string | null;
+}
+
 export interface MessageRequestDto {
   id: number;
   from_username: string;

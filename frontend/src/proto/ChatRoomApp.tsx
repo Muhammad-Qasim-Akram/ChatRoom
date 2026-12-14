@@ -1,0 +1,1764 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { LiveKitRoom } from '@livekit/components-react';
+import { useAuth } from '../context/AuthContext';
+import { useUserRealtime } from '../context/UserRealtimeContext';
+import { useTheme } from '../theme/ThemeContext';
+import { parseApiError } from '../api/errors';
+import {
+  acceptMessageRequest,
+  createMessageRequest,
+  createRoom,
+  declineMessageRequest,
+  deleteAvatar,
+  deleteRoom,
+  discoverRooms,
+  getMyProfile,
+  getNotifications,
+  getPresence,
+  getRoom,
+  getRoomMembers,
+  getRoomPreview,
+  getSettings,
+  getUnreadCount,
+  joinRoom,
+  leaveRoom,
+  listMessageRequests,
+  markNotificationRead,
+  markNotificationsRead,
+  searchUsers,
+  updateMyProfile,
+  updateSettings,
+} from '../api/chat';
+import {
+  answerCall,
+  declineCall,
+  endCall as endCallApi,
+  getCallToken,
+  muteCallParticipant,
+  startCall as startCallApi,
+} from '../api/calls';
+import { uploadFile } from '../api/files';
+import { LogoMark, Wordmark } from './Brand';
+import Conversation from './Conversation';
+import { LiveCallStage, RingingGrid } from './CallGrid';
+import type {
+  CallDto,
+  CallTokenResponse,
+  CallType,
+  DiscoverRoomDto,
+  MessageRequestDto,
+  NotificationDto,
+  RoomDetailDto,
+  RoomListItemDto,
+  RoomMemberDto,
+  UserCallRinging,
+  UserProfileDto,
+  UserSearchResultDto,
+  UserSettingsDto,
+} from '../types';
+
+type Tab = 'rooms' | 'disc' | 'ppl';
+type CallStatus = 'idle' | 'connecting' | 'ringing' | 'live';
+
+interface ContactVM {
+  username: string;
+  display_name: string;
+  avatar_url: string;
+  is_online: boolean;
+  directSlug: string | null;
+}
+
+interface ConfirmSpec {
+  title: string;
+  body: string;
+  ok: string;
+  danger?: boolean;
+  action: () => void | Promise<void>;
+}
+
+function hueFor(name: string): number {
+  let h = 0;
+  for (let i = 0; i < name.length; i += 1) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  return h % 360;
+}
+
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
+function usable(url: string | null | undefined): boolean {
+  return !!url && /^(https?:|data:|\/)/.test(url);
+}
+
+function roomDisplayName(item: RoomListItemDto): string {
+  if (item.type === 'direct' && item.peer) return item.peer.display_name || item.peer.username;
+  return item.name;
+}
+
+function fmtClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, '0')}`;
+}
+
+function previewText(item: RoomListItemDto): string {
+  const lm = item.last_message;
+  if (!lm) return 'No messages yet';
+  if (lm.preview) return lm.preview;
+  if (lm.kind === 'voice') return 'Voice note';
+  if (lm.kind === 'file') return 'File';
+  if (lm.kind === 'call_log') return 'Call';
+  return 'Message';
+}
+
+function Avatar({
+  name,
+  imageUrl,
+  allowImage = true,
+  online,
+  className = '',
+}: {
+  name: string;
+  imageUrl?: string | null;
+  allowImage?: boolean;
+  online?: boolean;
+  className?: string;
+}) {
+  const showImg = allowImage && usable(imageUrl);
+  return (
+    <span
+      className={`av ${className}`}
+      style={
+        showImg
+          ? { backgroundImage: `url(${imageUrl})`, backgroundSize: 'cover', backgroundPosition: 'center' }
+          : { background: `hsl(${hueFor(name)},75%,72%)` }
+      }
+      aria-hidden="true"
+    >
+      {showImg ? null : initials(name)}
+      {online !== undefined ? <span className="dot" style={{ background: online ? '#46c36b' : '#9a8f8a' }} /> : null}
+    </span>
+  );
+}
+
+const Icon = ({ d }: { d: string }) => (
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <path d={d} />
+  </svg>
+);
+
+export default function ChatRoomApp() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { user, logout } = useAuth();
+  const { resolvedTheme, toggleTheme, setChoice } = useTheme();
+  const { clientId, frames } = useUserRealtime();
+  const meUsername = user?.username ?? '';
+
+  const [tab, setTab] = useState<Tab>('rooms');
+  const [query, setQuery] = useState('');
+  const [rooms, setRooms] = useState<RoomListItemDto[]>([]);
+  const [roomsCursor, setRoomsCursor] = useState<string | null>(null);
+  const [discoverItems, setDiscoverItems] = useState<DiscoverRoomDto[]>([]);
+  const [discoverCursor, setDiscoverCursor] = useState<string | null>(null);
+  const [contacts, setContacts] = useState<ContactVM[]>([]);
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(() => {
+    const m = location.pathname.match(/^\/rooms\/(.+)$/);
+    return m ? decodeURIComponent(m[1]) : null;
+  });
+  const [roomDetail, setRoomDetail] = useState<RoomDetailDto | null>(null);
+  const [members, setMembers] = useState<RoomMemberDto[]>([]);
+  const [memberCount, setMemberCount] = useState(0);
+  const [presence, setPresence] = useState<Record<string, boolean>>({});
+  const [notifications, setNotifications] = useState<NotificationDto[]>([]);
+  const [requests, setRequests] = useState<MessageRequestDto[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [badgePop, setBadgePop] = useState(false);
+  const [bellOpen, setBellOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return window.localStorage.getItem('fh-col') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [fs, setFs] = useState(false);
+  const [leftOpen, setLeftOpen] = useState(false);
+  const [rightOpen, setRightOpen] = useState(false);
+  const [toastText, setToastText] = useState('');
+  const [toastOn, setToastOn] = useState(false);
+  const [myProfile, setMyProfile] = useState<UserProfileDto | null>(null);
+  const [sentRequests, setSentRequests] = useState<Set<string>>(new Set());
+
+  const [callStatus, setCallStatus] = useState<CallStatus>('idle');
+  const [activeCall, setActiveCall] = useState<CallDto | null>(null);
+  const [credentials, setCredentials] = useState<CallTokenResponse | null>(null);
+  const [incoming, setIncoming] = useState<UserCallRinging | null>(null);
+  const [seconds, setSeconds] = useState(0);
+
+  const [confirmSpec, setConfirmSpec] = useState<ConfirmSpec | null>(null);
+  const confirmActionRef = useRef<(() => void | Promise<void>) | null>(null);
+
+  const createRef = useRef<HTMLDialogElement | null>(null);
+  const confirmRef = useRef<HTMLDialogElement | null>(null);
+  const settingsRef = useRef<HTMLDialogElement | null>(null);
+  const toastTimer = useRef<number | undefined>(undefined);
+  const startedAtRef = useRef<number>(0);
+  const secondsRef = useRef(0);
+  const lastProcessedRef = useRef(0);
+  const selectedSlugRef = useRef<string | null>(selectedSlug);
+  selectedSlugRef.current = selectedSlug;
+  const activeCallRef = useRef<CallDto | null>(null);
+  activeCallRef.current = activeCall;
+  const incomingRef = useRef<UserCallRinging | null>(null);
+  incomingRef.current = incoming;
+
+  const toast = useCallback((text: string) => {
+    setToastText(text);
+    setToastOn(true);
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToastOn(false), 2600);
+  }, []);
+
+  const selectedRoom = useMemo(
+    () => rooms.find((r) => r.slug === selectedSlug) ?? null,
+    [rooms, selectedSlug]
+  );
+  const selectedName = roomDetail
+    ? roomDetail.type === 'direct'
+      ? selectedRoom && selectedRoom.peer
+        ? roomDisplayName(selectedRoom)
+        : roomDetail.name
+      : roomDetail.name
+    : selectedRoom
+      ? roomDisplayName(selectedRoom)
+      : 'ChatRoom';
+  const selectedRoomId = roomDetail?.id ?? selectedRoom?.id ?? null;
+  const isOwner = !!roomDetail?.created_by && !!user && roomDetail.created_by === user.id;
+  const isDirect = roomDetail?.type === 'direct' || selectedRoom?.type === 'direct';
+
+  const openRoomBySlug = useCallback(
+    (slug: string) => {
+      setSelectedSlug(slug);
+      setLeftOpen(false);
+      if (location.pathname !== `/rooms/${encodeURIComponent(slug)}`) {
+        navigate(`/rooms/${encodeURIComponent(slug)}`);
+      }
+    },
+    [location.pathname, navigate]
+  );
+
+  useEffect(() => {
+    const m = location.pathname.match(/^\/rooms\/(.+)$/);
+    const slug = m ? decodeURIComponent(m[1]) : null;
+    if (slug && slug !== selectedSlugRef.current) setSelectedSlug(slug);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.pathname]);
+
+  const loadPeople = useCallback(
+    async (roomList: RoomListItemDto[]) => {
+      const byName = new Map<string, ContactVM>();
+      roomList.forEach((r) => {
+        if (r.type === 'direct' && r.peer && r.peer.username !== meUsername) {
+          byName.set(r.peer.username, {
+            username: r.peer.username,
+            display_name: r.peer.display_name || r.peer.username,
+            avatar_url: r.peer.avatar_url ?? '',
+            is_online: !!r.peer.is_online,
+            directSlug: r.slug,
+          });
+        }
+        (r.member_previews ?? []).forEach((mp) => {
+          if (mp.username === meUsername || byName.has(mp.username)) return;
+          byName.set(mp.username, {
+            username: mp.username,
+            display_name: mp.display_name || mp.username,
+            avatar_url: mp.avatar_url ?? '',
+            is_online: false,
+            directSlug: null,
+          });
+        });
+      });
+      const enrich = roomList.slice(0, 25);
+      for (const r of enrich) {
+        let cursor: string | null = null;
+        for (let page = 0; page < 3; page += 1) {
+          try {
+            const res = await getRoomMembers(r.slug, cursor, 100);
+            res.data.items.forEach((mem) => {
+              if (mem.username === meUsername) return;
+              const existing = byName.get(mem.username);
+              if (existing) {
+                if (r.type === 'direct' && !existing.directSlug) existing.directSlug = r.slug;
+                return;
+              }
+              byName.set(mem.username, {
+                username: mem.username,
+                display_name: mem.display_name || mem.username,
+                avatar_url: mem.avatar_url ?? '',
+                is_online: !!mem.is_online,
+                directSlug: r.type === 'direct' ? r.slug : null,
+              });
+            });
+            cursor = res.data.next_cursor;
+            if (!cursor) break;
+          } catch {
+            break;
+          }
+        }
+      }
+      const list = Array.from(byName.values());
+      for (let i = 0; i < list.length; i += 50) {
+        const chunk = list.slice(i, i + 50);
+        try {
+          const res = await getPresence(chunk.map((c) => c.username));
+          const map = new Map(res.data.map((p) => [p.username, p.is_online]));
+          chunk.forEach((c) => {
+            if (map.has(c.username)) c.is_online = !!map.get(c.username);
+          });
+        } catch {
+          // keep peer presence
+        }
+      }
+      list.sort((a, b) => a.display_name.localeCompare(b.display_name));
+      setContacts(list);
+    },
+    [meUsername]
+  );
+
+  const refreshBellData = useCallback(async () => {
+    const [notifRes, reqRes, countRes] = await Promise.allSettled([
+      getNotifications(null, 50, true),
+      listMessageRequests('incoming'),
+      getUnreadCount(),
+    ]);
+    if (notifRes.status === 'fulfilled') setNotifications(notifRes.value.data.items ?? []);
+    if (reqRes.status === 'fulfilled') setRequests(reqRes.value.data ?? []);
+    if (countRes.status === 'fulfilled') setUnreadCount(countRes.value.data.count ?? 0);
+  }, []);
+
+  const loadRooms = useCallback(async () => {
+    try {
+      const res = await getRoomPreview(null, 50);
+      const items = res.data.items ?? [];
+      setRooms(items);
+      setRoomsCursor(res.data.next_cursor ?? null);
+      void loadPeople(items);
+      return items;
+    } catch {
+      return [] as RoomListItemDto[];
+    }
+  }, [loadPeople]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const items = await loadRooms();
+      if (cancelled) return;
+      try {
+        const c = await getUnreadCount();
+        if (!cancelled) setUnreadCount(c.data.count ?? 0);
+      } catch {
+        // ignore
+      }
+      if (!selectedSlugRef.current && items.length > 0) {
+        const first = items[0].slug;
+        setSelectedSlug(first);
+        navigate(`/rooms/${encodeURIComponent(first)}`, { replace: true });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    getMyProfile()
+      .then((res) => setMyProfile(res.data))
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('fh-col', collapsed ? '1' : '');
+    } catch {
+      // ignore
+    }
+  }, [collapsed]);
+
+  useEffect(() => {
+    if (!selectedSlug) {
+      setRoomDetail(null);
+      setMembers([]);
+      setMemberCount(0);
+      return;
+    }
+    let cancelled = false;
+    setRoomDetail(null);
+    getRoom(selectedSlug)
+      .then(async (res) => {
+        if (cancelled) return;
+        setRoomDetail(res.data);
+        setMemberCount(res.data.members_count || (res.data.members?.length ?? 0));
+        const all: RoomMemberDto[] = [];
+        let cursor: string | null = null;
+        for (let page = 0; page < 5; page += 1) {
+          try {
+            const mres = await getRoomMembers(selectedSlug, cursor, 100);
+            all.push(...(mres.data.items ?? []));
+            cursor = mres.data.next_cursor;
+            if (!cursor) break;
+          } catch {
+            break;
+          }
+        }
+        if (cancelled) return;
+        if (all.length > 0) {
+          setMembers(all);
+          setMemberCount((prev) => Math.max(prev, all.length));
+        } else if (res.data.members) {
+          setMembers(
+            res.data.members.map((m) => ({
+              username: m.username,
+              display_name: m.display_name,
+              avatar_url: m.avatar_url,
+              role: m.username === meUsername ? 'owner' : 'member',
+              joined_at: '',
+              is_online: null,
+            }))
+          );
+        }
+        const names = all.map((m) => m.username).filter(Boolean);
+        for (let i = 0; i < names.length; i += 50) {
+          try {
+            const pres = await getPresence(names.slice(i, i + 50));
+            if (cancelled) return;
+            setPresence((prev) => {
+              const next = { ...prev };
+              pres.data.forEach((p) => {
+                next[p.username] = p.is_online;
+              });
+              return next;
+            });
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedSlug, meUsername]);
+
+  useEffect(() => {
+    if (tab !== 'disc') return;
+    let cancelled = false;
+    const t = window.setTimeout(async () => {
+      try {
+        const res = await discoverRooms(query.trim(), null, 30);
+        if (!cancelled) {
+          setDiscoverItems(res.data.items ?? []);
+          setDiscoverCursor(res.data.next_cursor ?? null);
+        }
+      } catch {
+        // ignore
+      }
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [tab, query]);
+
+  useEffect(() => {
+    if (callStatus !== 'live' && callStatus !== 'connecting') return;
+    const id = window.setInterval(() => {
+      const sec = startedAtRef.current ? Math.floor((Date.now() - startedAtRef.current) / 1000) : 0;
+      secondsRef.current = sec;
+      setSeconds(sec);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [callStatus]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !fs) return;
+      const anyOpen =
+        createRef.current?.open || confirmRef.current?.open || settingsRef.current?.open;
+      if (!anyOpen) setFs(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [fs]);
+
+  const cleanupCall = useCallback(() => {
+    setCallStatus('idle');
+    setActiveCall(null);
+    setCredentials(null);
+    setIncoming(null);
+    setSeconds(0);
+    secondsRef.current = 0;
+    startedAtRef.current = 0;
+  }, []);
+
+  useEffect(() => {
+    if (lastProcessedRef.current >= frames.length) {
+      lastProcessedRef.current = frames.length;
+      return;
+    }
+    const fresh = frames.slice(lastProcessedRef.current);
+    lastProcessedRef.current = frames.length;
+    fresh.forEach((frame) => {
+      if (frame.type === 'notification') {
+        setNotifications((prev) => {
+          if (prev.some((n) => n.id === frame.notification.id)) return prev;
+          return [frame.notification, ...prev];
+        });
+        setUnreadCount((prev) => prev + 1);
+        setBadgePop(true);
+        window.setTimeout(() => setBadgePop(false), 400);
+      } else if (frame.type === 'presence') {
+        setPresence((prev) => ({ ...prev, [frame.username]: frame.is_online }));
+        setContacts((prev) =>
+          prev.map((c) => (c.username === frame.username ? { ...c, is_online: frame.is_online } : c))
+        );
+      } else if (frame.type === 'room_activity') {
+        setRooms((prev) =>
+          prev.map((r) =>
+            r.slug === frame.room_slug
+              ? { ...r, last_message: frame.last_message, last_message_at: frame.last_message.created_at, unread_count: frame.unread_count }
+              : r
+          )
+        );
+        if (frame.room_slug === selectedSlugRef.current) {
+          setRooms((prev) => prev.map((r) => (r.slug === frame.room_slug ? { ...r, unread_count: 0 } : r)));
+        }
+      } else if (frame.type === 'call_ringing') {
+        if (activeCallRef.current?.id === frame.call_id) return;
+        setIncoming(frame);
+        setCallStatus((prev) => (prev === 'live' ? prev : 'ringing'));
+        toast(`${frame.caller_username} is calling`);
+        openRoomBySlug(frame.room_slug);
+        setRightOpen(true);
+      } else if (frame.type === 'call_in_progress') {
+        if (activeCallRef.current?.id === frame.call_id) {
+          setActiveCall((prev) => (prev ? { ...prev, participant_count: frame.participant_count } : prev));
+        }
+      } else if (frame.type === 'call_answered_elsewhere') {
+        const matches =
+          activeCallRef.current?.id === frame.call_id || incomingRef.current?.call_id === frame.call_id;
+        if (matches && frame.answered_by_user_id !== user?.id) {
+          cleanupCall();
+          toast('Call answered on another device');
+        }
+      } else if (frame.type === 'call_ended') {
+        const wasActive = activeCallRef.current?.id === frame.call_id;
+        const wasIncoming = incomingRef.current?.call_id === frame.call_id;
+        if (wasActive || wasIncoming) {
+          const dur = secondsRef.current;
+          cleanupCall();
+          if (wasActive && dur > 0) toast(`Call ended · ${fmtClock(dur)}`);
+          else if (wasIncoming) toast('Call ended');
+        }
+      } else if (frame.type === 'call_warning') {
+        if (activeCallRef.current?.id === frame.call_id) toast('This call ends in 5 minutes');
+      }
+    });
+  }, [frames, toast, openRoomBySlug, cleanupCall, user?.id]);
+
+  const onReadUpTo = useCallback((slug: string, upToId: number) => {
+    void upToId;
+    setRooms((prev) => prev.map((r) => (r.slug === slug ? { ...r, unread_count: 0 } : r)));
+  }, []);
+
+  const silentlyEndCallForRoom = useCallback(
+    async (slug: string) => {
+      const call = activeCallRef.current;
+      if (call && call.room_slug === slug) {
+        try {
+          await endCallApi(call.id, call.started_by === user?.id);
+        } catch {
+          // ignore
+        }
+        cleanupCall();
+      }
+    },
+    [cleanupCall, user?.id]
+  );
+
+  const confirmWith = (spec: ConfirmSpec) => {
+    confirmActionRef.current = spec.action;
+    setConfirmSpec(spec);
+    if (!confirmRef.current?.open) confirmRef.current?.showModal();
+  };
+
+  const handleLeave = () => {
+    if (!selectedSlug || !roomDetail) return;
+    const slug = selectedSlug;
+    const name = selectedName;
+    confirmWith({
+      title: `Leave ${name}?`,
+      body: 'You will stop getting messages from this room.',
+      ok: 'Leave',
+      danger: false,
+      action: async () => {
+        try {
+          await leaveRoom(slug);
+        } catch (err) {
+          toast(parseApiError(err, 'Could not leave this room.').message);
+          return;
+        }
+        await silentlyEndCallForRoom(slug);
+        const items = await loadRooms();
+        toast(`Left ${name}`);
+        const next = items.find((r) => r.slug !== slug);
+        if (next) openRoomBySlug(next.slug);
+        else {
+          setSelectedSlug(null);
+          navigate('/rooms', { replace: true });
+        }
+      },
+    });
+  };
+
+  const handleDelete = () => {
+    if (!selectedSlug) return;
+    const slug = selectedSlug;
+    const name = selectedName;
+    confirmWith({
+      title: `Delete ${name}?`,
+      body: 'This removes the room for everyone. This cannot be undone.',
+      ok: 'Delete',
+      danger: true,
+      action: async () => {
+        try {
+          await deleteRoom(slug);
+        } catch (err) {
+          toast(parseApiError(err, 'Could not delete this room.').message);
+          return;
+        }
+        await silentlyEndCallForRoom(slug);
+        const items = await loadRooms();
+        toast(`Deleted ${name}`);
+        const next = items.find((r) => r.slug !== slug);
+        if (next) openRoomBySlug(next.slug);
+        else {
+          setSelectedSlug(null);
+          navigate('/rooms', { replace: true });
+        }
+      },
+    });
+  };
+
+  const handleJoinDiscover = async (item: DiscoverRoomDto) => {
+    try {
+      await joinRoom(item.slug);
+      const items = await loadRooms();
+      setDiscoverItems((prev) => prev.filter((d) => d.slug !== item.slug));
+      toast(`Joined ${item.name}`);
+      const joined = items.find((r) => r.slug === item.slug);
+      if (joined) openRoomBySlug(item.slug);
+    } catch (err) {
+      toast(parseApiError(err, 'Could not join this room.').message);
+    }
+  };
+
+  const startCall = async (type: CallType) => {
+    if (!selectedSlug || callStatus === 'live' || callStatus === 'connecting') return;
+    setCallStatus('connecting');
+    setRightOpen(true);
+    startedAtRef.current = Date.now();
+    secondsRef.current = 0;
+    try {
+      const res = await startCallApi({ room_slug: selectedSlug, type });
+      setActiveCall(res.data);
+      const tok = await getCallToken(res.data.id);
+      setCredentials(tok.data);
+      setActiveCall(tok.data.call ?? res.data);
+      setCallStatus('live');
+      setIncoming(null);
+    } catch (err) {
+      cleanupCall();
+      toast(parseApiError(err, 'Could not start the call.').message);
+    }
+  };
+
+  const answerIncoming = async () => {
+    if (!incoming) return;
+    const callId = incoming.call_id;
+    setCallStatus('connecting');
+    startedAtRef.current = Date.now();
+    try {
+      const res = await answerCall(callId, clientId);
+      setActiveCall(res.data);
+      const tok = await getCallToken(callId);
+      setCredentials(tok.data);
+      setActiveCall(tok.data.call ?? res.data);
+      setCallStatus('live');
+      setIncoming(null);
+    } catch (err) {
+      toast(parseApiError(err, 'Could not answer the call.').message);
+      setCallStatus(incomingRef.current ? 'ringing' : 'idle');
+    }
+  };
+
+  const declineIncoming = async () => {
+    if (!incoming) return;
+    const callId = incoming.call_id;
+    cleanupCall();
+    try {
+      await declineCall(callId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const endActiveCall = async () => {
+    const call = activeCallRef.current;
+    cleanupCall();
+    if (call) {
+      try {
+        await endCallApi(call.id, call.started_by === user?.id);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const hostMute = async (userId: number) => {
+    const call = activeCallRef.current;
+    if (!call) return;
+    try {
+      await muteCallParticipant(call.id, userId);
+    } catch (err) {
+      toast(parseApiError(err, 'Could not mute that participant.').message);
+    }
+  };
+
+  const onListScroll = async (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (el.scrollTop + el.clientHeight < el.scrollHeight - 80) return;
+    if (tab === 'rooms' && roomsCursor) {
+      try {
+        const res = await getRoomPreview(roomsCursor, 50);
+        setRooms((prev) => [...prev, ...(res.data.items ?? [])]);
+        setRoomsCursor(res.data.next_cursor ?? null);
+      } catch {
+        // ignore
+      }
+    } else if (tab === 'disc' && discoverCursor) {
+      try {
+        const res = await discoverRooms(query.trim(), discoverCursor, 30);
+        setDiscoverItems((prev) => [...prev, ...(res.data.items ?? [])]);
+        setDiscoverCursor(res.data.next_cursor ?? null);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const openBell = async () => {
+    const next = !bellOpen;
+    setBellOpen(next);
+    if (next) {
+      setCollapsed(false);
+      await refreshBellData();
+      try {
+        await markNotificationsRead();
+      } catch {
+        // ignore
+      }
+      setUnreadCount(0);
+    }
+  };
+
+  const acceptRequest = async (req: MessageRequestDto) => {
+    try {
+      const res = await acceptMessageRequest(req.id);
+      setRequests((prev) => prev.filter((r) => r.id !== req.id));
+      await loadRooms();
+      if (res.data?.slug) openRoomBySlug(res.data.slug);
+      toast(`You and ${req.from_username} can message now`);
+    } catch (err) {
+      toast(parseApiError(err, 'Could not accept that request.').message);
+    }
+  };
+
+  const declineRequest = async (req: MessageRequestDto) => {
+    try {
+      await declineMessageRequest(req.id);
+      setRequests((prev) => prev.filter((r) => r.id !== req.id));
+    } catch (err) {
+      toast(parseApiError(err, 'Could not decline that request.').message);
+    }
+  };
+
+  const messageContact = async (contact: ContactVM) => {
+    if (contact.directSlug) {
+      openRoomBySlug(contact.directSlug);
+      return;
+    }
+    try {
+      await createMessageRequest({
+        to_username: contact.username,
+        first_message: `Hi ${contact.display_name}`,
+      });
+      setSentRequests((prev) => new Set(prev).add(contact.username));
+      toast(`Request sent to ${contact.display_name}`);
+    } catch (err) {
+      const parsed = parseApiError(err, 'Could not send that request.');
+      if (parsed.code === 'incoming_request_exists') {
+        toast(`${contact.display_name} already sent you a request`);
+        await refreshBellData();
+      } else {
+        toast(parsed.message);
+      }
+    }
+  };
+
+  const filteredRooms = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return rooms;
+    return rooms.filter(
+      (r) =>
+        roomDisplayName(r).toLowerCase().includes(q) ||
+        r.name.toLowerCase().includes(q) ||
+        (r.peer?.username ?? '').toLowerCase().includes(q)
+    );
+  }, [rooms, query]);
+
+  const filteredContacts = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return contacts;
+    return contacts.filter(
+      (c) => c.display_name.toLowerCase().includes(q) || c.username.toLowerCase().includes(q)
+    );
+  }, [contacts, query]);
+
+  const searchPlaceholder =
+    tab === 'rooms' ? 'Search rooms' : tab === 'disc' ? 'Search public rooms' : 'Search people';
+
+  const myName = myProfile
+    ? myProfile.display_name || myProfile.username
+    : user?.username ?? '';
+  const inCall = callStatus === 'live' || callStatus === 'connecting' || callStatus === 'ringing';
+
+  function openSettings() {
+    if (!settingsRef.current?.open) settingsRef.current?.showModal();
+  }
+
+  return (
+    <div className={`app${collapsed ? ' col' : ''}`}>
+      <section
+        id="left"
+        className={`pane${fs ? ' fs' : ''}${leftOpen ? ' o' : ''}`}
+        style={{ position: 'relative' }}
+        aria-label="Rooms"
+      >
+        <div className="hd">
+          <button
+            type="button"
+            className="ib"
+            id="colb"
+            aria-label={collapsed ? 'Expand panel' : 'Collapse panel'}
+            onClick={() => setCollapsed((v) => !v)}
+          >
+            <Icon d="M15 5l-7 7 7 7" />
+          </button>
+          <h2 className="brand">
+            <LogoMark />
+            <Wordmark />
+          </h2>
+          <button type="button" className="ib" id="theme" aria-label="Switch theme" onClick={toggleTheme}>
+            <Icon d="M21 13A9 9 0 1111 3a7 7 0 0010 10z" />
+          </button>
+          <button type="button" className="ib" aria-label="Notifications" onClick={() => void openBell()}>
+            <Icon d="M18 8a6 6 0 10-12 0c0 7-3 8-3 8h18s-3-1-3-8M10 21a2 2 0 004 0" />
+            <span className={`bd${badgePop ? ' pop' : ''}`} hidden={unreadCount === 0} key={unreadCount}>
+              {unreadCount}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="ib"
+            aria-label={fs ? 'Exit full screen' : 'Full screen panel'}
+            aria-pressed={fs}
+            onClick={() => setFs((v) => !v)}
+          >
+            <Icon d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5" />
+          </button>
+        </div>
+
+        {!bellOpen ? null : (
+          <div className="dd" role="menu" aria-label="Notifications">
+            {requests.length > 0 ? (
+              requests.map((req) => (
+                <div key={`req-${req.id}`}>
+                  <p style={{ padding: 0 }}>
+                    <b>{req.from_username}</b> wants to message you
+                  </p>
+                  {req.first_message ? <p className="mu" style={{ padding: '4px 0 0' }}>“{req.first_message}”</p> : null}
+                  <div className="rq">
+                    <button type="button" className="btn" onClick={() => void acceptRequest(req)}>
+                      Accept
+                    </button>
+                    <button type="button" className="btn g" onClick={() => void declineRequest(req)}>
+                      Decline
+                    </button>
+                  </div>
+                </div>
+              ))
+            ) : null}
+            {notifications.length > 0 ? (
+              notifications.map((n) => (
+                <button
+                  key={`notif-${n.id}`}
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await markNotificationRead(n.id);
+                    } catch {
+                      // ignore
+                    }
+                    setNotifications((prev) => prev.filter((x) => x.id !== n.id));
+                    setBellOpen(false);
+                    if (n.room_slug) openRoomBySlug(n.room_slug);
+                  }}
+                >
+                  {n.preview || n.sender_username}
+                </button>
+              ))
+            ) : requests.length === 0 ? (
+              <p>You’re all caught up.</p>
+            ) : null}
+            <button
+              type="button"
+              className="mu"
+              style={{ fontWeight: 600 }}
+              onClick={async () => {
+                try {
+                  await markNotificationsRead();
+                } catch {
+                  // ignore
+                }
+                setNotifications([]);
+                setUnreadCount(0);
+                toast('All caught up');
+              }}
+            >
+              Mark all as read
+            </button>
+          </div>
+        )}
+
+        <div className="tabs" role="tablist" aria-label="Browse">
+          <button type="button" role="tab" aria-selected={tab === 'rooms'} onClick={() => setTab('rooms')}>
+            Rooms
+          </button>
+          <button type="button" role="tab" aria-selected={tab === 'disc'} onClick={() => setTab('disc')}>
+            Discover
+          </button>
+          <button type="button" role="tab" aria-selected={tab === 'ppl'} onClick={() => setTab('ppl')}>
+            People
+          </button>
+        </div>
+
+        <div className="srch">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="M20 20l-3.5-3.5" />
+          </svg>
+          <input
+            type="search"
+            aria-label="Search"
+            placeholder={searchPlaceholder}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+
+        <div className="list" onScroll={(e) => void onListScroll(e)}>
+          {tab === 'rooms' ? (
+            filteredRooms.length === 0 ? (
+              <p className="mu" style={{ padding: 12 }}>
+                {query.trim() ? `No rooms match “${query.trim()}”. Create one instead.` : 'No rooms yet. Create one below.'}
+              </p>
+            ) : (
+              filteredRooms.map((r, i) => (
+                <button
+                  key={r.slug}
+                  type="button"
+                  className="row"
+                  style={{ '--i': i } as React.CSSProperties}
+                  aria-current={r.slug === selectedSlug ? true : undefined}
+                  onClick={() => openRoomBySlug(r.slug)}
+                >
+                  <Avatar name={roomDisplayName(r)} online={r.peer ? !!r.peer.is_online : undefined} />
+                  <span className="tx">
+                    <b>{roomDisplayName(r)}</b>
+                    <small>{previewText(r)}</small>
+                  </span>
+                  {r.unread_count > 0 && !r.muted ? <span className="un">{r.unread_count}</span> : null}
+                </button>
+              ))
+            )
+          ) : tab === 'disc' ? (
+            discoverItems.length === 0 ? (
+              <p className="mu" style={{ padding: 12 }}>
+                {query.trim() ? 'No public rooms match that search.' : 'You’ve joined every room that matches.'}
+              </p>
+            ) : (
+              discoverItems.map((d, i) => (
+                <div key={d.slug} className="row" style={{ '--i': i } as React.CSSProperties}>
+                  <Avatar name={d.name} />
+                  <span className="tx">
+                    <b>{d.name}</b>
+                    <small>{d.description || `${d.member_count} people`}</small>
+                  </span>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: '8px 14px' }}
+                    onClick={() => void handleJoinDiscover(d)}
+                  >
+                    Join
+                  </button>
+                </div>
+              ))
+            )
+          ) : filteredContacts.length === 0 ? (
+            <p className="mu" style={{ padding: 12 }}>
+              {query.trim() ? 'No one matches.' : 'No one here yet. Join a room to meet people.'}
+            </p>
+          ) : (
+            filteredContacts.map((c, i) => (
+              <div key={c.username} className="row" style={{ '--i': i } as React.CSSProperties}>
+                <Avatar name={c.display_name} imageUrl={c.avatar_url} online={c.is_online} />
+                <span className="tx">
+                  <b>{c.display_name}</b>
+                  <small>{c.is_online ? 'Online' : 'Away'}</small>
+                </span>
+                {c.directSlug ? (
+                  <button type="button" className="btn g" style={{ padding: '8px 14px' }} onClick={() => openRoomBySlug(c.directSlug as string)}>
+                    Message
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn g"
+                    style={{ padding: '8px 14px' }}
+                    disabled={sentRequests.has(c.username)}
+                    onClick={() => void messageContact(c)}
+                  >
+                    {sentRequests.has(c.username) ? 'Request sent' : 'Message'}
+                  </button>
+                )}
+              </div>
+            ))
+          )}
+          {tab === 'disc' && discoverItems.length > 0 ? (
+            <p className="mu" style={{ padding: 12 }}>
+              Showing public rooms. Only rooms whose owners allow discovery appear here.{' '}
+              <button
+                type="button"
+                className="lk"
+                onClick={() => {
+                  setQuery('');
+                  openSettings();
+                }}
+              >
+                Change
+              </button>
+            </p>
+          ) : null}
+        </div>
+
+        <div className="foot">
+          <button
+            type="button"
+            className="btn"
+            id="mk"
+            style={{ flex: 1 }}
+            onClick={() => {
+              setFs(false);
+              if (!createRef.current?.open) createRef.current?.showModal();
+            }}
+          >
+            Create room
+          </button>
+          <button type="button" id="me" aria-label="Open settings" onClick={() => openSettings()}>
+            <Avatar name={myName || meUsername || '?'} imageUrl={myProfile?.avatar_url} />
+          </button>
+        </div>
+      </section>
+
+      <section id="center" className="pane" aria-label="Conversation">
+        <div className="hd">
+          <button type="button" className="ib narrow l" aria-label="Open rooms" onClick={() => setLeftOpen(true)}>
+            <Icon d="M4 6h16M4 12h16M4 18h16" />
+          </button>
+          <h2 id="rn">{selectedSlug ? selectedName : 'ChatRoom'}</h2>
+          <button type="button" className="ib" aria-label="Audio call" disabled={!selectedSlug || inCall} onClick={() => void startCall('audio')}>
+            <Icon d="M5 4h4l2 5-2.5 1.5a12 12 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z" />
+          </button>
+          <button type="button" className="ib" aria-label="Video call" disabled={!selectedSlug || inCall} onClick={() => void startCall('video')}>
+            <Icon d="M3 7a2 2 0 012-2h9a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2zM16 10l5-3v10l-5-3" />
+          </button>
+          <button type="button" className="ib narrow r" aria-label="Open members" onClick={() => setRightOpen(true)}>
+            <Icon d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M23 21v-2a4 4 0 00-3-3.9M16 3.1a4 4 0 010 7.8" />
+            <circle cx="9" cy="7" r="4" />
+          </button>
+        </div>
+        <div className="sub">
+          <span id="rs">
+            <span className="on" aria-hidden="true" />
+            {isDirect ? 'Direct message' : selectedRoom?.type === 'private' || roomDetail?.type === 'private' ? 'Private room' : 'Public room'}
+          </span>
+          <span id="rm" className="mu" style={{ color: 'inherit' }}>
+            {selectedSlug ? `${memberCount} people` : ''}
+          </span>
+        </div>
+        <Conversation
+          slug={selectedSlug}
+          roomId={selectedRoomId}
+          roomName={selectedName}
+          meUsername={meUsername}
+          onToast={toast}
+          onReadUpTo={onReadUpTo}
+        />
+      </section>
+
+      <aside id="right" className={`pane${rightOpen ? ' o' : ''}`} aria-label="Members and calls">
+        <div className="hd">
+          <h2>{inCall ? 'In call' : 'Members'}</h2>
+          {inCall ? (
+            <span className="tm" id="tm">
+              {fmtClock(seconds)}
+            </span>
+          ) : null}
+          <button type="button" className="ib" aria-label="Close panel" onClick={() => setRightOpen(false)}>
+            <Icon d="M6 6l12 12M18 6L6 18" />
+          </button>
+        </div>
+
+        {callStatus === 'live' && credentials && activeCall ? (
+          <LiveKitRoom
+            serverUrl={credentials.server_url}
+            token={credentials.token}
+            connect
+            audio
+            video={activeCall.type === 'video'}
+            onConnected={() => {
+              startedAtRef.current = Date.now() - secondsRef.current * 1000;
+            }}
+            onDisconnected={() => undefined}
+            onError={(err) => toast(err.message)}
+          >
+            <LiveCallStage
+              isVideoCall={activeCall.type === 'video'}
+              isHost={activeCall.started_by === user?.id}
+              onEnd={() => void endActiveCall()}
+              onHostMute={(uid) => void hostMute(uid)}
+              onToast={toast}
+            />
+          </LiveKitRoom>
+        ) : callStatus === 'ringing' && incoming ? (
+          <RingingGrid
+            callerName={incoming.caller_username}
+            onAnswer={() => void answerIncoming()}
+            onDecline={() => void declineIncoming()}
+          />
+        ) : callStatus === 'connecting' ? (
+          <>
+            <div className="idle">
+              <h3>Connecting…</h3>
+              <p>Setting up your call.</p>
+            </div>
+            <div className="dock">
+              <div className="ctls">
+                <button
+                  type="button"
+                  className="ctl end"
+                  aria-label="End call"
+                  onClick={() => {
+                    void endActiveCall();
+                    cleanupCall();
+                  }}
+                >
+                  <svg className="ico" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M3 15c5-5 13-5 18 0l-2 3-4-1v-3a10 10 0 00-6 0v3l-4 1z" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </>
+        ) : (
+          <div className="plist">
+            {members.length === 0 ? (
+              <p className="mu" style={{ padding: 12 }}>
+                {selectedSlug ? 'No members to show.' : 'Open a room to see its members.'}
+              </p>
+            ) : (
+              [...members]
+                .sort((a, b) => {
+                  const score = (m: RoomMemberDto) =>
+                    (m.username === meUsername ? 0 : m.role === 'owner' ? 1 : 2);
+                  return score(a) - score(b);
+                })
+                .map((m) => {
+                  const online =
+                    m.is_online !== null && m.is_online !== undefined
+                      ? !!m.is_online
+                      : presence[m.username];
+                  return (
+                    <div key={m.username} className="row">
+                      <Avatar name={m.display_name || m.username} imageUrl={m.avatar_url} online={online} />
+                      <span className="tx">
+                        <b>{m.display_name || m.username}</b>
+                        <small>
+                          {m.username === meUsername
+                            ? 'You'
+                            : m.role === 'owner'
+                              ? 'Room creator'
+                              : online === undefined
+                                ? m.username
+                                : online
+                                  ? 'Online'
+                                  : 'Away'}
+                        </small>
+                      </span>
+                    </div>
+                  );
+                })
+            )}
+          </div>
+        )}
+
+        {!inCall && selectedSlug ? (
+          <div className="foot">
+            <button type="button" className="btn g" style={{ flex: 1 }} onClick={handleLeave}>
+              Leave
+            </button>
+            {!isDirect && isOwner ? (
+              <button type="button" className="btn x" onClick={handleDelete}>
+                Delete
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </aside>
+
+      <CreateRoomDialog
+        dialogRef={createRef}
+        onToast={toast}
+        onCreated={async (slug, name) => {
+          createRef.current?.close();
+          await loadRooms();
+          openRoomBySlug(slug);
+          toast(`Created ${name}`);
+        }}
+      />
+
+      <dialog id="dDel" ref={confirmRef} aria-labelledby="dDel-t">
+        <h2 id="dDel-t">{confirmSpec?.title ?? ''}</h2>
+        <p className="mu">{confirmSpec?.body ?? ''}</p>
+        <div className="acts">
+          <button type="button" className="btn g" onClick={() => confirmRef.current?.close()}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className={`btn${confirmSpec?.danger ? ' x' : ''}`}
+            onClick={async () => {
+              confirmRef.current?.close();
+              const action = confirmActionRef.current;
+              confirmActionRef.current = null;
+              if (action) await action();
+            }}
+          >
+            {confirmSpec?.ok ?? 'OK'}
+          </button>
+        </div>
+      </dialog>
+
+      <SettingsDialog
+        dialogRef={settingsRef}
+        myProfile={myProfile}
+        onProfileChange={(p) => setMyProfile(p)}
+        selectedRoomId={selectedRoomId ?? rooms[0]?.id ?? null}
+        onToast={toast}
+        themeChoice={resolvedTheme}
+        onThemeChoice={(t) => setChoice(t)}
+        onLogout={async () => {
+          settingsRef.current?.close();
+          await logout();
+          navigate('/login', { replace: true });
+        }}
+      />
+
+      <div className={`toast${toastOn ? ' s' : ''}`} role="status">
+        {toastText}
+      </div>
+    </div>
+  );
+}
+
+function CreateRoomDialog({
+  dialogRef,
+  onToast,
+  onCreated,
+}: {
+  dialogRef: React.RefObject<HTMLDialogElement>;
+  onToast: (text: string) => void;
+  onCreated: (slug: string, name: string) => void | Promise<void>;
+}) {
+  const [name, setName] = useState('');
+  const [type, setType] = useState<'public' | 'private'>('public');
+  const [search, setSearch] = useState('');
+  const [results, setResults] = useState<UserSearchResultDto[]>([]);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const q = search.trim();
+    if (q.length < 2) {
+      setResults([]);
+      return;
+    }
+    let cancelled = false;
+    const t = window.setTimeout(async () => {
+      try {
+        const res = await searchUsers(q);
+        if (!cancelled) setResults(res.data ?? []);
+      } catch {
+        if (!cancelled) setResults([]);
+      }
+    }, 220);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [search]);
+
+  const submit = async () => {
+    const trimmed = name.trim();
+    if (!trimmed && picked.size === 0) {
+      onToast('Give your room a name first.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await createRoom(trimmed || null, type, picked.size > 0 ? Array.from(picked) : null);
+      const slug = res.data.slug;
+      const display = trimmed || res.data.name;
+      setName('');
+      setSearch('');
+      setResults([]);
+      setPicked(new Set());
+      setType('public');
+      await onCreated(slug, display);
+    } catch (err) {
+      onToast(parseApiError(err, 'Could not create that room.').message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <dialog id="dMk" ref={dialogRef} aria-labelledby="dMk-t">
+      <h2 id="dMk-t">Create a room</h2>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        <label htmlFor="mkName">Room name</label>
+        <input
+          id="mkName"
+          type="text"
+          maxLength={40}
+          placeholder="e.g. Sunrise hikes"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+        <label>Visibility</label>
+        <div className="seg" role="radiogroup" aria-label="Visibility">
+          <label>
+            <input type="radio" name="mkType" checked={type === 'public'} onChange={() => setType('public')} />
+            <span>Public</span>
+          </label>
+          <label>
+            <input type="radio" name="mkType" checked={type === 'private'} onChange={() => setType('private')} />
+            <span>Private</span>
+          </label>
+        </div>
+        <label htmlFor="mkSearch">Add people</label>
+        <input
+          id="mkSearch"
+          type="search"
+          placeholder="Search by name or username"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        {search.trim().length >= 2 && results.length === 0 ? (
+          <p className="mu" style={{ marginTop: 8 }}>
+            No one by that name.
+          </p>
+        ) : null}
+        <div className="res" style={{ marginTop: 8 }}>
+          {results.map((u) => {
+            const on = picked.has(u.username);
+            return (
+              <button
+                key={u.username}
+                type="button"
+                aria-pressed={on}
+                onClick={() =>
+                  setPicked((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(u.username)) next.delete(u.username);
+                    else next.add(u.username);
+                    return next;
+                  })
+                }
+              >
+                <Avatar name={u.display_name || u.username} imageUrl={u.avatar_url} />
+                <span>
+                  <b>{u.display_name || u.username}</b>{' '}
+                  <span className="mu">@{u.username}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        {picked.size > 0 ? (
+          <p className="mu" style={{ marginTop: 8 }}>
+            {picked.size} {picked.size === 1 ? 'person' : 'people'} picked
+            {picked.size === 1 ? ' — this creates a direct message.' : '.'}
+          </p>
+        ) : null}
+        <div className="acts">
+          <button
+            type="button"
+            className="btn g"
+            onClick={() => dialogRef.current?.close()}
+          >
+            Cancel
+          </button>
+          <button type="submit" className="btn" disabled={busy}>
+            {busy ? 'Creating…' : 'Create'}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+interface SettingsFormState {
+  display_name: string;
+  username: string;
+  bio: string;
+  discoverable: boolean;
+  require_message_approval: boolean;
+  show_online: boolean;
+  read_receipts: boolean;
+  add_to_groups: string;
+  notify_sounds: boolean;
+  notify_desktop: boolean;
+  notify_mentions_only: boolean;
+}
+
+function SettingsDialog({
+  dialogRef,
+  myProfile,
+  onProfileChange,
+  selectedRoomId,
+  onToast,
+  themeChoice,
+  onThemeChoice,
+  onLogout,
+}: {
+  dialogRef: React.RefObject<HTMLDialogElement>;
+  myProfile: UserProfileDto | null;
+  onProfileChange: (p: UserProfileDto) => void;
+  selectedRoomId: number | null;
+  onToast: (text: string) => void;
+  themeChoice: string;
+  onThemeChoice: (t: 'light' | 'dark') => void;
+  onLogout: () => void | Promise<void>;
+}) {
+  const [form, setForm] = useState<SettingsFormState>({
+    display_name: '',
+    username: '',
+    bio: '',
+    discoverable: true,
+    require_message_approval: false,
+    show_online: true,
+    read_receipts: true,
+    add_to_groups: 'contacts',
+    notify_sounds: true,
+    notify_desktop: false,
+    notify_mentions_only: false,
+  });
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
+  const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
+  const [avatarRemoved, setAvatarRemoved] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    const onOpen = () => {
+      void (async () => {
+        try {
+          const [pRes, sRes] = await Promise.all([getMyProfile(), getSettings()]);
+          onProfileChange(pRes.data);
+          const s: UserSettingsDto = sRes.data;
+          setForm({
+            display_name: pRes.data.display_name ?? '',
+            username: pRes.data.username ?? '',
+            bio: pRes.data.bio ?? '',
+            discoverable: !!s.discoverable,
+            require_message_approval: !!s.require_message_approval,
+            show_online: !!s.show_online,
+            read_receipts: !!s.read_receipts,
+            add_to_groups: s.add_to_groups || 'contacts',
+            notify_sounds: !!s.notify_sounds,
+            notify_desktop: !!s.notify_desktop,
+            notify_mentions_only: !!s.notify_mentions_only,
+          });
+        } catch {
+          // keep defaults
+        }
+        setAvatarFile(null);
+        setAvatarPreview(null);
+        setAvatarRemoved(false);
+      })();
+    };
+    dlg.addEventListener('open', onOpen);
+    return () => dlg.removeEventListener('open', onOpen);
+  }, [dialogRef, onProfileChange]);
+
+  const set = <K extends keyof SettingsFormState>(key: K, value: SettingsFormState[K]) =>
+    setForm((prev) => ({ ...prev, [key]: value }));
+
+  const toggle = (
+    key: 'discoverable' | 'require_message_approval' | 'show_online' | 'read_receipts' | 'notify_sounds' | 'notify_desktop' | 'notify_mentions_only',
+    title: string,
+    desc?: string
+  ) => (
+    <label className="tg">
+      <span>
+        {title}
+        {desc ? <small>{desc}</small> : null}
+      </span>
+      <input
+        type="checkbox"
+        className="sw"
+        checked={!!form[key]}
+        onChange={(e) => {
+          set(key, e.target.checked as never);
+          if (key === 'notify_desktop' && e.target.checked) {
+            void Notification.requestPermission().catch(() => undefined);
+          }
+        }}
+      />
+    </label>
+  );
+
+  const onPickPhoto = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const bitmap = await createImageBitmap(file);
+      const size = 160;
+      const side = Math.min(bitmap.width, bitmap.height);
+      const sx = (bitmap.width - side) / 2;
+      const sy = (bitmap.height - side) / 2;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(bitmap, sx, sy, side, side, 0, 0, size, size);
+      bitmap.close();
+      const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/webp', 0.85));
+      if (!blob) return;
+      const cropped = new File([blob], 'avatar.webp', { type: 'image/webp' });
+      setAvatarFile(cropped);
+      setAvatarRemoved(false);
+      if (avatarPreview) URL.revokeObjectURL(avatarPreview);
+      setAvatarPreview(URL.createObjectURL(cropped));
+    } catch {
+      onToast('Could not use that photo. Try another image.');
+    }
+  };
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      let avatarFileId: number | undefined;
+      if (avatarFile) {
+        if (!selectedRoomId) {
+          onToast('Join a room before setting a photo.');
+          setBusy(false);
+          return;
+        }
+        const up = await uploadFile(avatarFile, selectedRoomId);
+        avatarFileId = up.fileId;
+      }
+      if (avatarRemoved) {
+        try {
+          await deleteAvatar();
+        } catch {
+          // ignore
+        }
+      }
+      const profileRes = await updateMyProfile({
+        display_name: form.display_name.trim(),
+        username: form.username.trim(),
+        bio: form.bio.trim(),
+        ...(avatarFileId !== undefined ? { avatar_file_id: avatarFileId } : {}),
+      });
+      onProfileChange(profileRes.data);
+      await updateSettings({
+        discoverable: form.discoverable,
+        require_message_approval: form.require_message_approval,
+        show_online: form.show_online,
+        read_receipts: form.read_receipts,
+        add_to_groups: form.add_to_groups,
+        notify_sounds: form.notify_sounds,
+        notify_desktop: form.notify_desktop,
+        notify_mentions_only: form.notify_mentions_only,
+      });
+      dialogRef.current?.close();
+      onToast('Settings saved');
+    } catch (err) {
+      onToast(parseApiError(err, 'Could not save settings.').message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const shownAvatar = avatarPreview || (avatarRemoved ? null : myProfile?.avatar_url);
+  const shownName = form.display_name || myProfile?.username || '';
+
+  return (
+    <dialog id="dSet" ref={dialogRef} aria-labelledby="dSet-t">
+      <h2 id="dSet-t">Settings</h2>
+      <div className="ph-row">
+        <span
+          className="av big"
+          style={
+            usable(shownAvatar)
+              ? { backgroundImage: `url(${shownAvatar})` }
+              : { background: `hsl(${hueFor(shownName || '?')},75%,72%)` }
+          }
+          aria-hidden="true"
+        >
+          {usable(shownAvatar) ? null : initials(shownName || '?')}
+        </span>
+        <div>
+          <button type="button" className="lk" onClick={() => fileRef.current?.click()}>
+            Change photo
+          </button>
+          {usable(shownAvatar) || avatarFile || avatarPreview ? (
+            <button
+              type="button"
+              className="lk"
+              style={{ marginLeft: 12 }}
+              onClick={() => {
+                setAvatarFile(null);
+                if (avatarPreview) URL.revokeObjectURL(avatarPreview);
+                setAvatarPreview(null);
+                setAvatarRemoved(true);
+              }}
+            >
+              Remove
+            </button>
+          ) : null}
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*"
+            hidden
+            aria-hidden="true"
+            tabIndex={-1}
+            onChange={(e) => {
+              void onPickPhoto(e.target.files?.[0] ?? null);
+              e.target.value = '';
+            }}
+          />
+        </div>
+      </div>
+
+      <label htmlFor="sDisp">Display name</label>
+      <input id="sDisp" type="text" maxLength={40} value={form.display_name} onChange={(e) => set('display_name', e.target.value)} />
+      <label htmlFor="sUser">Username</label>
+      <input id="sUser" type="text" maxLength={24} value={form.username} onChange={(e) => set('username', e.target.value)} />
+      <label htmlFor="sBio">Bio</label>
+      <input id="sBio" type="text" maxLength={90} value={form.bio} onChange={(e) => set('bio', e.target.value)} />
+
+      <div className="sec">
+        <h3>Privacy</h3>
+        {toggle('discoverable', 'Discoverable', 'Appear in Discover for public rooms.')}
+        {toggle('require_message_approval', 'Require approval', 'People need your approval before messaging you.')}
+        {toggle('show_online', 'Show when online', 'Others can see when you are online.')}
+        {toggle('read_receipts', 'Read receipts', 'Let others know when you have read a message.')}
+        <label htmlFor="sAdd">Who can add you to groups</label>
+        <select id="sAdd" value={form.add_to_groups} onChange={(e) => set('add_to_groups', e.target.value)}>
+          <option value="everyone">Everyone</option>
+          <option value="contacts">Contacts</option>
+          <option value="nobody">Nobody</option>
+        </select>
+      </div>
+
+      <div className="sec">
+        <h3>Notifications</h3>
+        {toggle('notify_sounds', 'Sounds')}
+        {toggle('notify_desktop', 'Desktop notifications')}
+        {toggle('notify_mentions_only', 'Mentions only', 'Only notify you when someone mentions you.')}
+      </div>
+
+      <div className="sec">
+        <h3>Appearance</h3>
+        <div className="seg" role="radiogroup" aria-label="Theme">
+          <label>
+            <input type="radio" name="sTheme" checked={themeChoice === 'light'} onChange={() => onThemeChoice('light')} />
+            <span>Light</span>
+          </label>
+          <label>
+            <input type="radio" name="sTheme" checked={themeChoice === 'dark'} onChange={() => onThemeChoice('dark')} />
+            <span>Dark</span>
+          </label>
+        </div>
+      </div>
+
+      <div className="acts" style={{ justifyContent: 'space-between' }}>
+        <button
+          type="button"
+          className="btn g"
+          onClick={() => void onLogout()}
+        >
+          Sign out
+        </button>
+        <span style={{ display: 'flex', gap: 8 }}>
+          <button type="button" className="btn g" onClick={() => dialogRef.current?.close()}>
+            Cancel
+          </button>
+          <button type="button" className="btn" disabled={busy} onClick={() => void save()}>
+            {busy ? 'Saving…' : 'Save'}
+          </button>
+        </span>
+      </div>
+    </dialog>
+  );
+}

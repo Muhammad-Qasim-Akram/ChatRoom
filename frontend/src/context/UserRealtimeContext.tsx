@@ -114,7 +114,7 @@ function decodeFrame(value: unknown): UserServerFrame {
           type: 'room_activity',
           room_slug: value.room_slug,
           last_message: {
-            id: lm.id,
+            id: lm.id as number,
             kind: typeof lm.kind === 'string' ? lm.kind : 'text',
             preview: typeof lm.preview === 'string' ? lm.preview : '',
             sender_username: typeof lm.sender_username === 'string' ? lm.sender_username : '',

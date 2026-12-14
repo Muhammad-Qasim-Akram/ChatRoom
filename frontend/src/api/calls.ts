@@ -13,7 +13,7 @@ export const answerCall = (callId: string, clientId: string) =>
 export const declineCall = (callId: string) => api.post(`/calls/${callId}/decline`);
 
 export const endCall = (callId: string, forAll: boolean) =>
-  api.post(`/calls/${callId}/end`, { for_all: for_all });
+  api.post(`/calls/${callId}/end`, { for_all: forAll });
 
 export const inviteToCall = (callId: string, userIds: number[]) =>
   api.post<CallDto>(`/calls/${callId}/invite`, { user_ids: userIds });
