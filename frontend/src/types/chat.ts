@@ -1,24 +1,23 @@
-import { AttachmentDto } from "./files";
+import type { AttachmentDto } from './files';
 
-// Chat boundary types. Match C# Dtos/ChatDtos.cs exactly (snake_case JSON).
-// C# long -> JavaScript number. C# DateTime (REST) -> ISO-8601 string.
-
-export type RoomType = "public" | "private" | "direct";
+export type RoomType = 'public' | 'private' | 'direct';
 
 export interface RoomDto {
   id: number;
   name: string;
   slug: string;
-  created_at: string; // REST: ISO-8601
+  created_at: string;
   message_count: number;
   members_count: number;
   type: RoomType;
+  description: string | null;
+  tags: string[];
 }
 
 export interface RoomDetailDto extends RoomDto {
-  recent_messages: MessageDto[]; // last 50, ascending
-  members: UserSearchResultDto[]; // room members
-  created_by: number | null; // room creator
+  recent_messages: MessageDto[];
+  members: UserSearchResultDto[];
+  created_by: number | null;
 }
 
 export interface MessageDto {
@@ -27,8 +26,8 @@ export interface MessageDto {
   sender: number;
   sender_username: string;
   content: string;
-  timestamp: string; // REST: ISO-8601
-  message_type: "text" | "call_log";
+  timestamp: string;
+  message_type: 'text' | 'call_log';
   call_id: string | null;
   reactions: MessageReactionDto[];
   attachments: AttachmentDto[];
@@ -40,7 +39,7 @@ export interface MessageReactionDto {
   user: number;
   username: string;
   emoji: string;
-  created_at: string; // REST: ISO-8601
+  created_at: string;
 }
 
 export interface NotificationDto {
@@ -48,26 +47,138 @@ export interface NotificationDto {
   sender_username: string;
   notif_type: string;
   preview: string;
-  room_slug: string | null; // C# string? -> nullable
+  room_slug: string | null;
   is_read: boolean;
-  created_at: string; // REST: ISO-8601
+  created_at: string;
+  type?: string;
+  actor_username?: string | null;
+}
+
+export interface NotificationListResponseDto {
+  items: NotificationDto[];
+  next_cursor: string | null;
 }
 
 export interface UserProfileDto {
   username: string;
   email: string;
+  display_name: string;
   bio: string;
   avatar_url: string;
   is_online: boolean;
-  last_seen: string; // REST: ISO-8601
+  last_seen: string;
 }
 
-// ---- request DTOs ----
+export interface LastMessagePreviewDto {
+  id: number;
+  kind: string;
+  preview: string;
+  sender_username: string;
+  sender_display_name: string;
+  created_at: string;
+}
+
+export interface PeerDto {
+  username: string;
+  display_name: string;
+  avatar_url: string;
+  is_online: boolean | null;
+}
+
+export interface MemberPreviewDto {
+  username: string;
+  display_name: string;
+  avatar_url: string;
+}
+
+export interface RoomListItemDto {
+  id: number;
+  name: string;
+  slug: string;
+  type: RoomType;
+  description: string | null;
+  tags: string[];
+  created_at: string;
+  member_count: number;
+  role: string;
+  last_message: LastMessagePreviewDto | null;
+  last_message_at: string | null;
+  unread_count: number;
+  muted: boolean;
+  peer: PeerDto | null;
+  member_previews: MemberPreviewDto[];
+}
+
+export interface RoomListResponseDto {
+  items: RoomListItemDto[];
+  next_cursor: string | null;
+}
+
+export interface DiscoverRoomDto {
+  name: string;
+  slug: string;
+  description: string | null;
+  tags: string[];
+  member_count: number;
+  member_previews: MemberPreviewDto[];
+  created_at: string;
+}
+
+export interface DiscoverResponseDto {
+  items: DiscoverRoomDto[];
+  next_cursor: string | null;
+}
+
+export interface RoomMemberDto {
+  username: string;
+  display_name: string;
+  avatar_url: string;
+  role: string;
+  joined_at: string;
+  is_online: boolean | null;
+}
+
+export interface RoomMembersResponseDto {
+  items: RoomMemberDto[];
+  next_cursor: string | null;
+}
+
+export interface MessageRequestDto {
+  id: number;
+  from_username: string;
+  to_username: string;
+  status: string;
+  first_message: string;
+  created_at: string;
+  expires_at: string;
+  responded_at: string | null;
+}
+
+export interface PresenceDto {
+  username: string;
+  is_online: boolean;
+  last_seen: string;
+}
+
+export interface UserSettingsDto {
+  discoverable: boolean;
+  add_to_groups: string;
+  require_message_approval: boolean;
+  show_online: boolean;
+  read_receipts: boolean;
+  notify_sounds: boolean;
+  notify_desktop: boolean;
+  notify_mentions_only: boolean;
+  theme: string;
+  updated_at: string;
+}
 
 export interface CreateRoomRequest {
-  name: string | null; // C# string? -> nullable
-  type: string | null; // "public" | "private". Missing => public (old callers keep working)
-  members: string[] | null; // C# List<string>? -> nullable
+  name: string | null;
+  type: string | null;
+  members: string[] | null;
+  description?: string | null;
+  tags?: string[] | null;
 }
 
 export interface AddMembersRequest {
@@ -77,7 +188,8 @@ export interface AddMembersRequest {
 export interface UserSearchResultDto {
   id: number;
   username: string;
-  email: string;
+  display_name: string;
+  avatar_url: string;
 }
 
 export interface ReactRequest {
@@ -85,6 +197,21 @@ export interface ReactRequest {
 }
 
 export interface UpdateProfileRequest {
-  bio: string | null;
-  avatar_url: string | null;
+  display_name?: string | null;
+  username?: string | null;
+  bio?: string | null;
+  avatar_file_id?: number | null;
+  avatar_url?: string | null;
+}
+
+export interface UpdateSettingsRequest {
+  discoverable?: boolean | null;
+  add_to_groups?: string | null;
+  require_message_approval?: boolean | null;
+  show_online?: boolean | null;
+  read_receipts?: boolean | null;
+  notify_sounds?: boolean | null;
+  notify_desktop?: boolean | null;
+  notify_mentions_only?: boolean | null;
+  theme?: string | null;
 }

@@ -99,6 +99,32 @@ function decodeFrame(value: unknown): UserServerFrame {
         };
       }
       break;
+    case 'presence':
+      if (typeof value.username === 'string' && typeof value.is_online === 'boolean') {
+        return { type: 'presence', username: value.username, is_online: value.is_online };
+      }
+      break;
+    case 'room_activity':
+      if (typeof value.room_slug === 'string' &&
+          isRecord(value.last_message) &&
+          typeof value.last_message.id === 'number' &&
+          typeof value.unread_count === 'number') {
+        const lm = value.last_message;
+        return {
+          type: 'room_activity',
+          room_slug: value.room_slug,
+          last_message: {
+            id: lm.id,
+            kind: typeof lm.kind === 'string' ? lm.kind : 'text',
+            preview: typeof lm.preview === 'string' ? lm.preview : '',
+            sender_username: typeof lm.sender_username === 'string' ? lm.sender_username : '',
+            sender_display_name: typeof lm.sender_display_name === 'string' ? lm.sender_display_name : '',
+            created_at: typeof lm.created_at === 'string' ? lm.created_at : '',
+          },
+          unread_count: value.unread_count,
+        };
+      }
+      break;
     case 'notification':
       if (isRecord(value.notification) &&
           typeof value.notification.id === 'number' &&
@@ -137,7 +163,9 @@ function appendFrame(current: UserServerFrame[], frame: UserServerFrame): UserSe
     case 'call_in_progress':
     case 'call_warning':
     case 'notification':
-      return [...current.slice(-49), frame];
+    case 'presence':
+    case 'room_activity':
+      return [...current.slice(-199), frame];
     default:
       return assertNever(frame);
   }

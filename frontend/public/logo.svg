@@ -1,4 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="ChatRoom">
-  <path fill="#F28C4B" d="M32 4c17.7 0 28 12.1 28 26.5 0 15.2-11.3 25.5-27.2 25.5-3 0-5.9-.4-8.4-1.1L12 60.4c-.9.4-1.9-.6-1.5-1.6l2.6-7C7.3 47.4 4 39.7 4 30.5 4 16.1 14.3 4 32 4Z"/>
-  <text x="32" y="43" fill="#fff" font-family="Arial, Helvetica, sans-serif" font-size="34" font-weight="700" text-anchor="middle">C</text>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" role="img" aria-label="ChatRoom"><path d="M20 3C10.6 3 3 10 3 18.8c0 4.4 2 8.3 5.2 11L7 36.5l6.6-3.2c2 .7 4.2 1 6.4 1 9.4 0 17-7 17-15.8S29.4 3 20 3z" fill="#f28c4b"/><path d="M26 13a8.5 8.5 0 1 0 0 12" fill="none" stroke="#231f1e" stroke-width="3.4" stroke-linecap="round"/></svg>

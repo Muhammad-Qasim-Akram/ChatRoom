@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
-export type ThemeChoice = 'system' | 'light' | 'dark';
+export type ThemeChoice = 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
 
 interface ThemeContextValue {
@@ -13,55 +13,51 @@ interface ThemeContextValue {
   toggleTheme: () => void;
 }
 
-const STORAGE_KEY = 'chatroom_theme';
-
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
-function storedChoice(): ThemeChoice {
+function initialTheme(): ResolvedTheme {
   try {
-    const value = window.localStorage.getItem(STORAGE_KEY);
-    return value === 'light' || value === 'dark' || value === 'system' ? value : 'system';
+    const saved = window.localStorage.getItem('fh-theme') || window.localStorage.getItem('chatroom_theme');
+    if (saved === 'dark' || saved === 'light') return saved;
   } catch {
-    return 'system';
+    return 'light';
   }
-}
-
-function systemTheme(): ResolvedTheme {
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [choice, setChoiceState] = useState<ThemeChoice>(() => storedChoice());
-  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
-    storedChoice() === 'dark' ? 'dark' : storedChoice() === 'light' ? 'light' : systemTheme()
-  );
+  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() => initialTheme());
 
   useEffect(() => {
-    const media = window.matchMedia('(prefers-color-scheme: dark)');
-    const update = () => {
-      setResolvedTheme(choice === 'system' ? (media.matches ? 'dark' : 'light') : choice);
-    };
-    update();
-    media.addEventListener?.('change', update);
-    return () => media.removeEventListener?.('change', update);
-  }, [choice]);
+    document.documentElement.dataset.theme = resolvedTheme;
+  }, [resolvedTheme]);
 
   const setChoice = useCallback((next: ThemeChoice) => {
-    setChoiceState(next);
+    setResolvedTheme(next);
     try {
-      window.localStorage.setItem(STORAGE_KEY, next);
+      window.localStorage.setItem('fh-theme', next);
+      window.localStorage.setItem('chatroom_theme', next);
     } catch {
-      setChoiceState(next);
+      setResolvedTheme(next);
     }
   }, []);
 
   const toggleTheme = useCallback(() => {
-    setChoice(resolvedTheme === 'dark' ? 'light' : 'dark');
-  }, [resolvedTheme, setChoice]);
+    setResolvedTheme((current) => {
+      const next = current === 'dark' ? 'light' : 'dark';
+      try {
+        window.localStorage.setItem('fh-theme', next);
+        window.localStorage.setItem('chatroom_theme', next);
+      } catch {
+        return next;
+      }
+      return next;
+    });
+  }, []);
 
   const value = useMemo<ThemeContextValue>(
     () => ({
-      choice,
+      choice: resolvedTheme,
       resolvedTheme,
       theme: resolvedTheme,
       resolved: resolvedTheme,
@@ -69,7 +65,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       setChoice,
       toggleTheme,
     }),
-    [choice, resolvedTheme, setChoice, toggleTheme]
+    [resolvedTheme, setChoice, toggleTheme]
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
