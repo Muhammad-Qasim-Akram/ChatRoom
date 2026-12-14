@@ -1,8 +1,11 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import axios from 'axios';
 import { getProfile, logoutUser } from '../api/auth';
+import { tokenStore } from '../auth/tokenStore';
+import { jwtExpiresAt, refreshAccessToken } from '../auth/session';
 import type { UserResponse } from '../types';
 
-const AuthContext = createContext<{
+interface AuthContextValue {
   user: UserResponse | null;
   accessToken: string | null;
   login: (
@@ -13,130 +16,150 @@ const AuthContext = createContext<{
   logout: () => Promise<void>;
   logoutError: string | null;
   loading: boolean;
-} | null>(null);
+  sessionExpired: boolean;
+  clearSession: () => void;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<UserResponse | null>(null);
-  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [user, setUser] = useState<UserResponse | null>(() => tokenStore.getUser());
+  const [accessToken, setAccessToken] = useState<string | null>(() => tokenStore.getAccess());
   const [logoutError, setLogoutError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [loading, setLoading] = useState(true);
+  const validatedUserRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    for (const storage of [localStorage, sessionStorage]) {
-      const savedToken = storage.getItem('access_token');
-      const savedUser = storage.getItem('user');
-
-      if (!savedToken || !savedUser) {
-        storage.removeItem('access_token');
-        storage.removeItem('refresh_token');
-        storage.removeItem('user');
-        continue;
-      }
-
-      try {
-        setAccessToken(savedToken);
-        setUser(JSON.parse(savedUser) as UserResponse);
-        break;
-      } catch {
-        storage.removeItem('access_token');
-        storage.removeItem('refresh_token');
-        storage.removeItem('user');
-      }
-    }
-
-    setLoading(false);
+  const syncFromStore = useCallback(() => {
+    const nextAccess = tokenStore.getAccess();
+    const nextUser = tokenStore.getUser();
+    setAccessToken(nextAccess);
+    setUser(nextUser && nextAccess ? nextUser : null);
+    if (nextAccess && nextUser) setSessionExpired(false);
   }, []);
 
-  // Access tokens are short-lived (15 min); api.ts rotates them on 401 and
-  // notifies us so React state (and WebSocket reconnects) use the new pair.
   useEffect(() => {
-    const onRefreshed = (e: Event) => {
-      const detail = (e as CustomEvent<{ access: string }>).detail;
-      if (detail?.access) setAccessToken(detail.access);
-    };
-    const onExpired = () => {
-      setUser(null);
-      setAccessToken(null);
-      for (const storage of [localStorage, sessionStorage]) {
-        storage.removeItem('access_token');
-        storage.removeItem('refresh_token');
-        storage.removeItem('user');
+    syncFromStore();
+    const timer = window.setTimeout(() => setLoading(false), 600);
+    const unsubscribe = tokenStore.subscribe((event) => {
+      if (event === 'expired') {
+        setUser(null);
+        setAccessToken(null);
+        setSessionExpired(true);
+        validatedUserRef.current = null;
+        return;
       }
-    };
-    window.addEventListener('chatroom:tokens-refreshed', onRefreshed);
-    window.addEventListener('chatroom:session-expired', onExpired);
+      syncFromStore();
+    });
     return () => {
-      window.removeEventListener('chatroom:tokens-refreshed', onRefreshed);
-      window.removeEventListener('chatroom:session-expired', onExpired);
+      window.clearTimeout(timer);
+      unsubscribe();
     };
-  }, []);
+  }, [syncFromStore]);
 
-  // Revalidate the restored session against the server. An expired access
-  // token triggers the api.ts refresh flow; if the refresh token is also
-  // dead, `session-expired` clears us. Transient network errors keep the
-  // optimistic session.
   useEffect(() => {
-    if (!accessToken) return;
+    if (!user || !accessToken || validatedUserRef.current === user.id) return;
+    validatedUserRef.current = user.id;
     let cancelled = false;
-    getProfile()
+    getProfile(accessToken)
       .then((res) => {
         if (cancelled) return;
+        tokenStore.setUser(res.data);
         setUser(res.data);
-        const storage = localStorage.getItem('access_token') ? localStorage : sessionStorage;
-        storage.setItem('user', JSON.stringify(res.data));
       })
-      .catch(() => {
-        // Intentionally ignored: 401-final handled by session-expired event.
+      .catch((error: unknown) => {
+        validatedUserRef.current = null;
+        if (axios.isAxiosError(error) && error.response?.status === 401 && !tokenStore.getRefresh()) {
+          setUser(null);
+          setAccessToken(null);
+        }
       });
     return () => {
       cancelled = true;
     };
-    // Only on mount/login changes, not on every tokens-refreshed update.
-  }, [user?.id]);
+  }, [accessToken, user?.id]);
 
-  const login = (
-    userData: UserResponse,
-    tokens: { access: string; refresh: string },
-    rememberMe = true
-  ) => {
-    setLogoutError(null);
-    setUser(userData);
-    setAccessToken(tokens.access);
+  useEffect(() => {
+    if (!accessToken) return;
+    const expiresAt = jwtExpiresAt(accessToken);
+    if (!expiresAt) return;
 
-    const storage = rememberMe ? localStorage : sessionStorage;
-    const otherStorage = rememberMe ? sessionStorage : localStorage;
-    storage.setItem('access_token', tokens.access);
-    storage.setItem('refresh_token', tokens.refresh);
-    storage.setItem('user', JSON.stringify(userData));
-    otherStorage.removeItem('access_token');
-    otherStorage.removeItem('refresh_token');
-    otherStorage.removeItem('user');
-  };
+    let timer: number | undefined;
+    const refresh = () => {
+      void refreshAccessToken(accessToken).catch(() => undefined);
+    };
+    const schedule = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      const delay = Math.max(5000, expiresAt - Date.now() - 90000);
+      timer = window.setTimeout(refresh, delay);
+    };
+    const onVisibilityChange = () => {
+      if (!document.hidden && expiresAt - Date.now() < 60000) refresh();
+    };
 
-  const logout = async () => {
-    const refreshToken = localStorage.getItem('refresh_token') ||
-      sessionStorage.getItem('refresh_token');
+    schedule();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [accessToken]);
 
-    try {
-      if (refreshToken) await logoutUser(refreshToken);
+  const login = useCallback(
+    (userData: UserResponse, tokens: { access: string; refresh: string }, rememberMe = true) => {
       setLogoutError(null);
-    } catch {
-      setLogoutError(
-        'You are signed out on this device, but the server could not confirm refresh-token revocation.'
-      );
-    } finally {
-      setUser(null);
-      setAccessToken(null);
-      for (const storage of [localStorage, sessionStorage]) {
-        storage.removeItem('access_token');
-        storage.removeItem('refresh_token');
-        storage.removeItem('user');
+      setSessionExpired(false);
+      validatedUserRef.current = null;
+      tokenStore.setSession(tokens.access, tokens.refresh, userData, rememberMe);
+      setAccessToken(tokens.access);
+      setUser(userData);
+    },
+    []
+  );
+
+  const clearSession = useCallback(() => {
+    tokenStore.clear();
+    setUser(null);
+    setAccessToken(null);
+    setSessionExpired(false);
+    validatedUserRef.current = null;
+  }, []);
+
+  const logout = useCallback(async () => {
+    const refreshToken = tokenStore.getRefresh();
+    let warning: string | null = null;
+    if (refreshToken) {
+      try {
+        await logoutUser(refreshToken);
+      } catch (error) {
+        const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+        if (status !== 401) {
+          warning =
+            'You are signed out on this device, but the server could not confirm refresh-token revocation.';
+        }
       }
     }
-  };
+    tokenStore.clear();
+    setUser(null);
+    setAccessToken(null);
+    setSessionExpired(false);
+    setLogoutError(warning);
+    validatedUserRef.current = null;
+  }, []);
 
   return (
-    <AuthContext.Provider value={{ user, accessToken, login, logout, logoutError, loading }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        accessToken,
+        login,
+        logout,
+        logoutError,
+        loading,
+        sessionExpired,
+        clearSession,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

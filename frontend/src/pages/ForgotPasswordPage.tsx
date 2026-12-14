@@ -1,91 +1,94 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { forgotPassword, getAuthErrorMessage } from '../api/auth';
 import { Mail } from 'lucide-react';
+import { parseApiError } from '../api/errors';
+import { forgotPassword } from '../api/auth';
+import { formatWait, useCountdown } from '../hooks/useCountdown';
+import { AuthLayout } from '../components/auth/AuthLayout';
+import { Button } from '../components/ui/Button';
+import { Field } from '../components/ui/Field';
+import { Notice } from '../components/ui/Notice';
 
 export default function ForgotPasswordPage() {
-  const [email, setEmail] = useState<string>('');
-  const [error, setError] = useState<string>('');
-  const [sent, setSent] = useState<boolean>(false);
-  const [loading, setLoading] = useState<boolean>(false);
+  const [email, setEmail] = useState('');
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const wait = useCountdown();
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
+  const send = async () => {
+    setError(null);
     setLoading(true);
     try {
-      // The server always responds 200 (anti-enumeration): unknown emails and
-      // cooldown/limited requests look identical to a sent reset email.
-      await forgotPassword({ email: email.trim() });
+      await forgotPassword(email.trim());
       setSent(true);
+      wait.start(60);
     } catch (err) {
-      setError(getAuthErrorMessage(err, 'Could not process your request. Try again.'));
+      const parsed = parseApiError(err, 'Could not process your request. Try again.');
+      if (parsed.status === 429) wait.start(parsed.retryAfterSeconds ?? 60);
+      setError(parsed.message);
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="auth-page">
-      <div className="auth-layout">
-        <div className="auth-brand-panel">
-          <div className="brand-content">
-            <div className="brand-logo">CR</div>
-            <h1 className="brand-name">ChatRoom</h1>
-            <p className="brand-tagline">Connect. Chat. Share.</p>
+    <AuthLayout
+      title="Reset your password"
+      subtitle="Enter your account email and we’ll send you a secure reset link."
+      footer={
+        <p>
+          Remembered it? <Link to="/login">Back to sign in</Link>
+        </p>
+      }
+    >
+      {error ? <Notice variant="error">{error}</Notice> : null}
+
+      {sent ? (
+        <>
+          <Notice variant="success" title="Check your inbox">
+            If an account with that email exists, a password reset link has been sent. Check your inbox and spam
+            folder — the link expires in 30 minutes.
+          </Notice>
+          <div className="cr-form">
+            <Button type="button" variant="ghost" onClick={() => void send()} loading={loading} disabled={wait.seconds > 0}>
+              {wait.seconds > 0 ? `Resend in ${formatWait(wait.seconds)}` : 'Resend reset link'}
+            </Button>
+            <Button type="button" variant="ghost" onClick={() => setSent(false)} disabled={loading}>
+              Use a different email
+            </Button>
           </div>
-        </div>
-
-        <div className="auth-form-panel">
-          <div className="form-card">
-            <div className="form-header">
-              <h2>Reset your password</h2>
-              <p className="form-subtitle">
-                Enter your account email and we will send you a reset link.
-              </p>
-            </div>
-
-            {sent ? (
-              <>
-                <p className="success-msg">
-                  If an account with that email exists, a password reset link has been sent.
-                  Check your inbox (and spam folder) — the link expires in 30 minutes.
-                </p>
-                <div className="form-footer">
-                  <Link to="/login" className="link-btn">Back to sign in</Link>
-                </div>
-              </>
-            ) : (
-              <form onSubmit={handleSubmit} className="auth-form">
-                <div className="field">
-                  <label>Email</label>
-                  <div className="input-with-icon">
-                    <Mail size={16} className="input-icon" />
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      required
-                      autoFocus
-                    />
-                  </div>
-                </div>
-
-                {error && <p className="error-msg">{error}</p>}
-
-                <button type="submit" className="submit-btn" disabled={loading}>
-                  {loading ? 'Sending…' : 'Send reset link'}
-                </button>
-
-                <div className="form-footer">
-                  <Link to="/login" className="link-btn">Back to sign in</Link>
-                </div>
-              </form>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
+        </>
+      ) : (
+        <form
+          className="cr-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void send();
+          }}
+          noValidate
+        >
+          <Field
+            label="Email"
+            name="email"
+            type="email"
+            autoComplete="email"
+            placeholder="you@example.com"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            icon={<Mail size={17} aria-hidden="true" />}
+            required
+            autoFocus
+          />
+          <Button type="submit" loading={loading} disabled={wait.seconds > 0}>
+            {loading
+              ? 'Sending…'
+              : wait.seconds > 0
+                ? `Try again in ${formatWait(wait.seconds)}`
+                : 'Send reset link'}
+          </Button>
+        </form>
+      )}
+    </AuthLayout>
   );
 }

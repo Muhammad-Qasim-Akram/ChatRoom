@@ -1,192 +1,222 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
-import {
-  describeReason,
-  getAuthErrorMessage,
-  getErrorBody,
-  resetPassword,
-  validateResetPassword,
-} from '../api/auth';
-import { Lock, Eye, EyeOff } from 'lucide-react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Lock } from 'lucide-react';
+import { parseApiError } from '../api/errors';
+import { resetPassword, resetPasswordValidate } from '../api/auth';
+import { useAuth } from '../context/AuthContext';
+import { parseUtc } from '../utils/time';
+import type { LinkReason } from '../types';
+import { AuthLayout } from '../components/auth/AuthLayout';
+import { LinkProblem } from '../components/auth/LinkProblem';
+import { PasswordStrength, passwordIssue } from '../components/auth/PasswordStrength';
+import { Button } from '../components/ui/Button';
+import { Field } from '../components/ui/Field';
+import { Notice } from '../components/ui/Notice';
 
-// Reset emails link here with the token in the URL fragment:
-//   /reset-password#token=...
-// (fragment, not query, so the token never reaches the server logs/history
-// of the page request itself). A ?token= fallback is accepted for robustness.
-function readToken(hash: string, search: string): string {
-  const fromHash = new URLSearchParams(hash.replace(/^#/, '')).get('token');
-  if (fromHash) return fromHash;
-  return new URLSearchParams(search).get('token') ?? '';
+type Phase = 'checking' | 'invalid' | 'neterror' | 'ready' | 'done';
+
+function tokenFromHash(hash: string): string {
+  return new URLSearchParams(hash.replace(/^#/, '')).get('token') ?? '';
 }
-
-type Status = 'validating' | 'ready' | 'invalid' | 'done';
 
 export default function ResetPasswordPage() {
   const location = useLocation();
-  const [token] = useState(() => readToken(location.hash, location.search));
-  const [status, setStatus] = useState<Status>(token ? 'validating' : 'invalid');
+  const navigate = useNavigate();
+  const { clearSession } = useAuth();
+  const [token] = useState(() => tokenFromHash(location.hash));
+  const [phase, setPhase] = useState<Phase>(token ? 'checking' : 'invalid');
+  const [reason, setReason] = useState<LinkReason>('invalid');
   const [maskedEmail, setMaskedEmail] = useState<string | null>(null);
-  const [invalidReason, setInvalidReason] = useState<string>('invalid');
-  const [newPassword, setNewPassword] = useState<string>('');
-  const [confirmPassword, setConfirmPassword] = useState<string>('');
-  const [showPassword, setShowPassword] = useState<boolean>(false);
-  const [error, setError] = useState<string>('');
-  const [loading, setLoading] = useState<boolean>(false);
+  const [expiresAt, setExpiresAt] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (!token) return;
+    window.history.replaceState(window.history.state, '', `${location.pathname}${location.search}`);
+  }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    if (!token) {
+      setPhase('invalid');
+      setReason('invalid');
+      return;
+    }
     let cancelled = false;
-    validateResetPassword({ token })
+    setPhase('checking');
+    resetPasswordValidate(token)
       .then((res) => {
         if (cancelled) return;
         if (res.data.valid) {
           setMaskedEmail(res.data.masked_email);
-          setStatus('ready');
+          setExpiresAt(res.data.expires_at);
+          setPhase('ready');
         } else {
-          setInvalidReason(res.data.reason ?? 'invalid');
-          setStatus('invalid');
+          setReason(res.data.reason ?? 'invalid');
+          setPhase('invalid');
         }
       })
       .catch(() => {
-        if (!cancelled) {
-          setInvalidReason('invalid');
-          setStatus('invalid');
-        }
+        if (!cancelled) setPhase('neterror');
       });
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, attempt]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    if (newPassword !== confirmPassword) {
+  const issue = passwordIssue(password);
+  const expiresDate = parseUtc(expiresAt);
+  const expiresInMinutes = expiresDate
+    ? Math.max(1, Math.ceil((expiresDate.getTime() - Date.now()) / 60000))
+    : null;
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    if (password !== confirmPassword) {
       setError('Passwords do not match.');
+      return;
+    }
+    if (issue) {
+      setError(issue);
       return;
     }
     setLoading(true);
     try {
-      await resetPassword({ token, new_password: newPassword });
-      setStatus('done');
+      await resetPassword({ token, new_password: password });
+      clearSession();
+      setPhase('done');
     } catch (err) {
-      const body = getErrorBody(err);
-      if (body?.error === 'token_invalid') {
-        setInvalidReason(body.reason ?? 'invalid');
-        setStatus('invalid');
+      const parsed = parseApiError(err, 'Could not reset your password. Try again.');
+      if (parsed.code === 'token_invalid') {
+        setReason(parsed.reason ?? 'invalid');
+        setPhase('invalid');
         return;
       }
-      setError(getAuthErrorMessage(err, 'Could not reset your password. Try again.'));
+      setError(parsed.message);
     } finally {
       setLoading(false);
     }
   };
 
+  const title =
+    phase === 'done'
+      ? 'Password updated'
+      : phase === 'ready'
+        ? 'Set a new password'
+        : phase === 'invalid'
+          ? 'This link can’t be used'
+          : phase === 'neterror'
+            ? 'We couldn’t check your link'
+            : 'Checking your link';
+
+  const subtitle =
+    phase === 'ready'
+      ? maskedEmail
+        ? `For account ${maskedEmail}.`
+        : 'Choose a new password for your account.'
+      : phase === 'done'
+        ? 'You’re signed out everywhere. Sign in with your new password.'
+        : phase === 'checking'
+          ? 'Making sure this reset link is still valid.'
+          : 'Request a new reset link to continue.';
+
   return (
-    <div className="auth-page">
-      <div className="auth-layout">
-        <div className="auth-brand-panel">
-          <div className="brand-content">
-            <div className="brand-logo">CR</div>
-            <h1 className="brand-name">ChatRoom</h1>
-            <p className="brand-tagline">Connect. Chat. Share.</p>
-          </div>
-        </div>
+    <AuthLayout
+      title={title}
+      subtitle={subtitle}
+      footer={
+        <p>
+          <Link to="/login">Back to sign in</Link>
+        </p>
+      }
+    >
+      {phase === 'checking' ? (
+        <>
+          <Notice variant="info">Checking your reset link…</Notice>
+          <p className="cr-checking-note" role="status">
+            This usually takes a moment.
+          </p>
+        </>
+      ) : null}
 
-        <div className="auth-form-panel">
-          <div className="form-card">
-            <div className="form-header">
-              <h2>Set a new password</h2>
-              <p className="form-subtitle">
-                {status === 'ready' && maskedEmail
-                  ? `For account ${maskedEmail}`
-                  : 'Choose a new password for your account.'}
-              </p>
+      {phase === 'neterror' ? (
+        <>
+          <Notice variant="error" title="We couldn’t reach the server">
+            Check your connection and try checking the link again.
+          </Notice>
+          <Button type="button" variant="ghost" onClick={() => setAttempt((value) => value + 1)}>
+            Try again
+          </Button>
+        </>
+      ) : null}
+
+      {phase === 'invalid' ? (
+        <>
+          <LinkProblem reason={reason} kind="reset" />
+          <div className="cr-inline-actions">
+            <Link to="/forgot-password">Request a new reset link</Link>
+            <Link to="/login">Sign in</Link>
+          </div>
+        </>
+      ) : null}
+
+      {phase === 'done' ? (
+        <>
+          <Notice variant="success" title="Your password has been reset">
+            For security, all existing sessions were signed out. Sign in with your new password.
+          </Notice>
+          <Button type="button" onClick={() => navigate('/login', { replace: true })}>
+            Sign in
+          </Button>
+        </>
+      ) : null}
+
+      {phase === 'ready' ? (
+        <>
+          {error ? <Notice variant="error">{error}</Notice> : null}
+          <form className="cr-form" onSubmit={handleSubmit} noValidate>
+            <div>
+              <Field
+                label="New password"
+                name="newPassword"
+                type="password"
+                passwordToggle
+                autoComplete="new-password"
+                placeholder="••••••••"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                icon={<Lock size={17} aria-hidden="true" />}
+                error={issue && password ? issue : null}
+                required
+                autoFocus
+              />
+              <PasswordStrength password={password} />
             </div>
-
-            {status === 'validating' && <p className="form-subtitle">Checking your reset link…</p>}
-
-            {status === 'invalid' && (
-              <>
-                <p className="error-msg">
-                  This reset link is {describeReason(invalidReason)}.
-                </p>
-                <div className="form-footer">
-                  <Link to="/forgot-password" className="link-btn">Request a new reset link</Link>
-                  {' · '}
-                  <Link to="/login" className="link-btn">Back to sign in</Link>
-                </div>
-              </>
-            )}
-
-            {status === 'done' && (
-              <>
-                <p className="success-msg">
-                  Your password has been reset. You are now signed out everywhere —
-                  sign in with your new password.
-                </p>
-                <div className="form-footer">
-                  <Link to="/login" className="link-btn">Sign in</Link>
-                </div>
-              </>
-            )}
-
-            {status === 'ready' && (
-              <form onSubmit={handleSubmit} className="auth-form">
-                <div className="field">
-                  <label>New password</label>
-                  <div className="input-with-icon">
-                    <Lock size={16} className="input-icon" />
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="••••••••"
-                      required
-                      minLength={8}
-                      maxLength={128}
-                      autoFocus
-                    />
-                    <button
-                      type="button"
-                      className="toggle-password"
-                      onClick={() => setShowPassword(!showPassword)}
-                      title="Show password"
-                    >
-                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="field">
-                  <label>Confirm new password</label>
-                  <div className="input-with-icon">
-                    <Lock size={16} className="input-icon" />
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="••••••••"
-                      required
-                      minLength={8}
-                      maxLength={128}
-                    />
-                  </div>
-                  {newPassword && confirmPassword && newPassword !== confirmPassword && (
-                    <p className="error-msg">Passwords do not match.</p>
-                  )}
-                </div>
-
-                {error && <p className="error-msg">{error}</p>}
-
-                <button type="submit" className="submit-btn" disabled={loading}>
-                  {loading ? 'Resetting…' : 'Reset password'}
-                </button>
-              </form>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
+            <Field
+              label="Confirm new password"
+              name="confirmPassword"
+              type="password"
+              passwordToggle
+              autoComplete="new-password"
+              placeholder="••••••••"
+              value={confirmPassword}
+              onChange={(event) => setConfirmPassword(event.target.value)}
+              icon={<Lock size={17} aria-hidden="true" />}
+              error={confirmPassword && password !== confirmPassword ? 'Passwords do not match.' : null}
+              required
+            />
+            <Button type="submit" loading={loading} disabled={Boolean(issue)}>
+              {loading ? 'Resetting…' : 'Reset password'}
+            </Button>
+          </form>
+          {expiresInMinutes ? (
+            <p className="cr-expire-note">This link expires in about {expiresInMinutes} minutes.</p>
+          ) : null}
+        </>
+      ) : null}
+    </AuthLayout>
   );
 }
