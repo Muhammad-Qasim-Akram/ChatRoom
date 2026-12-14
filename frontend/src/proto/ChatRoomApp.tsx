@@ -257,7 +257,6 @@ export default function ChatRoomApp() {
     const m = location.pathname.match(/^\/rooms\/(.+)$/);
     const slug = m ? decodeURIComponent(m[1]) : null;
     if (slug && slug !== selectedSlugRef.current) setSelectedSlug(slug);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.pathname]);
 
   const loadPeople = useCallback(
@@ -375,7 +374,6 @@ export default function ChatRoomApp() {
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {

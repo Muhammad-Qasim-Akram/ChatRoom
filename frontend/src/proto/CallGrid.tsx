@@ -8,7 +8,7 @@ import {
 } from '@livekit/components-react';
 import type { TrackReference } from '@livekit/components-react';
 import { Track } from 'livekit-client';
-import type { Participant as LKParticipant } from 'livekit-client';
+import type { Participant as LKParticipant, RemoteParticipant } from 'livekit-client';
 
 function hueFor(key: string): number {
   let h = 0;
@@ -110,7 +110,7 @@ export function LiveCallStage({ isVideoCall, isHost, onEnd, onHostMute, onToast 
     setDeafened(next);
     participants.forEach((participant) => {
       if (participant.isLocal) return;
-      participant.setVolume(next ? 0 : 1);
+      (participant as RemoteParticipant).setVolume(next ? 0 : 1);
     });
   };
 

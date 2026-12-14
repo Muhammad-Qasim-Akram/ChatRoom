@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { useAuth } from './AuthContext';
 import { assertNever } from '../types';
-import type { CallStatus, CallType, UserServerFrame, UserNotification } from '../types';
+import type { CallStatus, CallType, UserServerFrame } from '../types';
 
 interface UserRealtimeContextValue {
   connected: boolean;
