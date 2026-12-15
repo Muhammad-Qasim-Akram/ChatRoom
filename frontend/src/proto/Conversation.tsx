@@ -56,6 +56,7 @@ interface ConversationProps {
   meUsername: string;
   onToast: (text: string) => void;
   onReadUpTo: (slug: string, upToId: number) => void;
+  onProfileClick?: (username: string) => void;
 }
 
 function fmtTime(ts: string): string {
@@ -281,7 +282,7 @@ function FileAttachment({ attachment }: { attachment: VMAttachment }) {
   );
 }
 
-export default function Conversation({ slug, roomId, roomName, meUsername, onToast, onReadUpTo }: ConversationProps) {
+export default function Conversation({ slug, roomId, roomName, meUsername, onToast, onReadUpTo, onProfileClick }: ConversationProps) {
   const { accessToken } = useAuth();
   const [messages, setMessages] = useState<VM[]>([]);
   const [loading, setLoading] = useState(true);
@@ -974,7 +975,23 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
             <VoiceNote attachment={a} />
           </React.Fragment>
         ))}
-        <div className="t">{label}</div>
+        <div className="t">
+          {mine ? (
+            label
+          ) : (
+            <>
+              <button
+                type="button"
+                className="senderbtn"
+                aria-label={`View ${m.sender_username} profile`}
+                onClick={() => onProfileClick?.(m.sender_username)}
+              >
+                {m.sender_username}
+              </button>
+              {` · ${time}`}
+            </>
+          )}
+        </div>
       </div>
     );
   };

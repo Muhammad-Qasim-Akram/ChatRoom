@@ -16,6 +16,7 @@ import {
   getMyProfile,
   getNotifications,
   getPresence,
+  getProfileByUsername,
   getRoom,
   getRoomMembers,
   getRoomPreview,
@@ -205,16 +206,18 @@ function Avatar({
   allowImage = true,
   online,
   className = '',
+  onClick,
 }: {
   name: string;
   imageUrl?: string | null;
   allowImage?: boolean;
   online?: boolean;
   className?: string;
+  onClick?: () => void;
 }) {
   const resolvedUrl = useResolvedAvatar(imageUrl);
   const showImg = allowImage && !!resolvedUrl;
-  return (
+  const face = (
     <span
       className={`av ${className}`}
       style={
@@ -227,6 +230,20 @@ function Avatar({
       {showImg ? null : initials(name)}
       {online !== undefined ? <span className="dot" style={{ background: online ? '#46c36b' : '#9a8f8a' }} /> : null}
     </span>
+  );
+  if (!onClick) return face;
+  return (
+    <button
+      type="button"
+      className="avbtn"
+      aria-label={`View ${name} profile`}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+    >
+      {face}
+    </button>
   );
 }
 
@@ -281,7 +298,8 @@ export default function ChatRoomApp() {
       return false;
     }
   });
-  const [fs, setFs] = useState(false);
+  const [profileTarget, setProfileTarget] = useState<{ username: string; display?: string; avatar_url?: string | null } | null>(null);
+  const [profileDetails, setProfileDetails] = useState<UserProfileDto | null>(null);
   const [leftOpen, setLeftOpen] = useState(false);
   const [rightOpen, setRightOpen] = useState(false);
   const [toastText, setToastText] = useState('');
@@ -306,6 +324,7 @@ export default function ChatRoomApp() {
   const createRef = useRef<HTMLDialogElement | null>(null);
   const confirmRef = useRef<HTMLDialogElement | null>(null);
   const settingsRef = useRef<HTMLDialogElement | null>(null);
+  const profileRef = useRef<HTMLDialogElement | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const startedAtRef = useRef<number>(0);
   const secondsRef = useRef(0);
@@ -586,17 +605,6 @@ export default function ChatRoomApp() {
     }, 1000);
     return () => window.clearInterval(id);
   }, [callStatus]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || !fs) return;
-      const anyOpen =
-        createRef.current?.open || confirmRef.current?.open || settingsRef.current?.open;
-      if (!anyOpen) setFs(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [fs]);
 
   const cleanupCall = useCallback(() => {
     setCallStatus('idle');
@@ -1009,6 +1017,31 @@ export default function ChatRoomApp() {
     : user?.username ?? '';
   const inCall = callStatus === 'live' || callStatus === 'connecting' || callStatus === 'ringing';
 
+  const isSelfProfile = !!profileTarget && profileTarget.username === meUsername;
+  const shownProfileName =
+    profileDetails?.display_name || profileTarget?.display || profileTarget?.username || '';
+  const shownProfileAvatar = profileDetails?.avatar_url || profileTarget?.avatar_url || null;
+  const shownProfileOnline = profileDetails
+    ? profileDetails.is_online
+    : profileTarget
+      ? presence[profileTarget.username]
+      : undefined;
+  const profileContactData = profileTarget
+    ? contacts.find((c) => c.username === profileTarget.username)
+    : undefined;
+  const profileMember = profileTarget
+    ? members.find((m) => m.username === profileTarget.username)
+    : undefined;
+  const sharedRooms = profileTarget
+    ? rooms
+        .filter(
+          (r) =>
+            r.slug === selectedSlug ||
+            (r.member_previews ?? []).some((mp) => mp.username === profileTarget.username)
+        )
+        .slice(0, 6)
+    : [];
+
   const handleProfileChange = useCallback((p: UserProfileDto) => setMyProfile(p), []);
   const handleSettingsLoaded = useCallback((s: UserSettingsDto) => setUserSettings(s), []);
 
@@ -1017,11 +1050,48 @@ export default function ChatRoomApp() {
     if (!settingsRef.current?.open) settingsRef.current?.showModal();
   }
 
+  function openProfile(username: string, display?: string, avatarUrl?: string | null) {
+    setProfileDetails(null);
+    setProfileTarget({ username, display, avatar_url: avatarUrl ?? null });
+    if (!profileRef.current?.open) profileRef.current?.showModal();
+  }
+
+  useEffect(() => {
+    if (!profileTarget) return;
+    let cancelled = false;
+    getProfileByUsername(profileTarget.username)
+      .then((r) => {
+        if (!cancelled) setProfileDetails(r.data);
+      })
+      .catch(() => {
+        if (!cancelled) setProfileDetails(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [profileTarget]);
+
+  const handleProfileMessage = async () => {
+    if (!profileTarget) return;
+    profileRef.current?.close();
+    if (profileContactData) {
+      await messageContact(profileContactData);
+      return;
+    }
+    await messageContact({
+      username: profileTarget.username,
+      display_name: shownProfileName || profileTarget.username,
+      avatar_url: shownProfileAvatar ?? '',
+      is_online: false,
+      directSlug: null,
+    });
+  };
+
   return (
     <div className={`app${collapsed ? ' col' : ''}`}>
       <section
         id="left"
-        className={`pane${fs ? ' fs' : ''}${leftOpen ? ' o' : ''}`}
+        className={`pane${leftOpen ? ' o' : ''}`}
         style={{ position: 'relative' }}
         aria-label="Rooms"
       >
@@ -1045,15 +1115,6 @@ export default function ChatRoomApp() {
               {unreadCount}
             </span>
           </button>
-          <button
-            type="button"
-            className="ib"
-            aria-label={fs ? 'Exit full screen' : 'Full screen panel'}
-            aria-pressed={fs}
-            onClick={() => setFs((v) => !v)}
-          >
-            <Icon d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5" />
-          </button>
         </div>
 
         {!bellOpen ? null : (
@@ -1063,7 +1124,7 @@ export default function ChatRoomApp() {
                 <p className="nh">Message requests</p>
                 {requests.map((req) => (
                   <div key={`req-${req.id}`} className="nitem">
-                    <Avatar name={req.from_username} />
+                    <Avatar name={req.from_username} onClick={() => openProfile(req.from_username)} />
                     <span className="tx">
                       <b>{req.from_username}</b>
                       <small>
@@ -1100,7 +1161,24 @@ export default function ChatRoomApp() {
                     if (n.room_slug) openRoomBySlug(n.room_slug);
                   }}
                 >
-                  <Avatar name={n.sender_username} />
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`View ${n.sender_username} profile`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openProfile(n.sender_username);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        openProfile(n.sender_username);
+                      }
+                    }}
+                  >
+                    <Avatar name={n.sender_username} />
+                  </span>
                   <span className="tx">
                     <b>{n.sender_username}</b>
                     <small>{n.preview || 'New notification'}</small>
@@ -1182,7 +1260,28 @@ export default function ChatRoomApp() {
                   aria-current={r.slug === selectedSlug ? true : undefined}
                   onClick={() => openRoomBySlug(r.slug)}
                 >
-                  <Avatar name={roomDisplayName(r)} online={r.peer ? !!r.peer.is_online : undefined} />
+                  {r.peer ? (
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`View ${r.peer.display_name || r.peer.username} profile`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (r.peer) openProfile(r.peer.username, r.peer.display_name, r.peer.avatar_url);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          if (r.peer) openProfile(r.peer.username, r.peer.display_name, r.peer.avatar_url);
+                        }
+                      }}
+                    >
+                      <Avatar name={roomDisplayName(r)} imageUrl={r.peer.avatar_url} online={!!r.peer.is_online} />
+                    </span>
+                  ) : (
+                    <Avatar name={roomDisplayName(r)} />
+                  )}
                   <span className="tx">
                     <b>{roomDisplayName(r)}</b>
                     <small>{previewText(r)}</small>
@@ -1222,7 +1321,7 @@ export default function ChatRoomApp() {
           ) : (
             filteredContacts.map((c, i) => (
               <div key={c.username} className="row" style={{ '--i': i } as React.CSSProperties}>
-                <Avatar name={c.display_name} imageUrl={c.avatar_url} online={c.is_online} />
+                <Avatar name={c.display_name} imageUrl={c.avatar_url} online={c.is_online} onClick={() => openProfile(c.username, c.display_name, c.avatar_url)} />
                 <span className="tx">
                   <b>{c.display_name}</b>
                   <small>{c.is_online ? 'Online' : 'Away'}</small>
@@ -1270,7 +1369,6 @@ export default function ChatRoomApp() {
             id="mk"
             style={{ flex: 1 }}
             onClick={() => {
-              setFs(false);
               if (!createRef.current?.open) createRef.current?.showModal();
             }}
           >
@@ -1320,6 +1418,7 @@ export default function ChatRoomApp() {
           meUsername={meUsername}
           onToast={toast}
           onReadUpTo={onReadUpTo}
+          onProfileClick={(u) => openProfile(u)}
         />
       </section>
 
@@ -1407,7 +1506,7 @@ export default function ChatRoomApp() {
                       : presence[m.username];
                   return (
                     <div key={m.username} className="row">
-                      <Avatar name={m.display_name || m.username} imageUrl={m.avatar_url} online={online} />
+                      <Avatar name={m.display_name || m.username} imageUrl={m.avatar_url} online={online} onClick={() => openProfile(m.username, m.display_name || m.username, m.avatar_url)} />
                       <span className="tx">
                         <b>{m.display_name || m.username}</b>
                         <small>
@@ -1492,6 +1591,95 @@ export default function ChatRoomApp() {
           navigate('/login', { replace: true });
         }}
       />
+
+      <dialog
+        ref={profileRef}
+        className="pcard"
+        aria-labelledby="pcard-t"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) profileRef.current?.close();
+        }}
+      >
+        {profileTarget ? (
+          <>
+            <div className="phead">
+              <Avatar name={shownProfileName} imageUrl={shownProfileAvatar} online={shownProfileOnline} className="big" />
+              <div>
+                <h2 id="pcard-t">{shownProfileName}</h2>
+                <p className="mu">
+                  @{profileTarget.username}
+                  {isSelfProfile ? ' (you)' : ''}
+                </p>
+                <p className="mu">
+                  {shownProfileOnline === undefined
+                    ? ''
+                    : shownProfileOnline
+                      ? 'Online'
+                      : profileDetails?.last_seen && profileDetails.last_seen !== '0001-01-01T00:00:00'
+                        ? `Last seen ${fmtWhen(profileDetails.last_seen)}`
+                        : 'Away'}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="ib"
+                style={{ marginLeft: 'auto' }}
+                aria-label="Close profile"
+                onClick={() => profileRef.current?.close()}
+              >
+                <Icon d="M18 6 6 18M6 6l12 12" />
+              </button>
+            </div>
+            {profileDetails?.bio ? <p style={{ marginTop: 12 }}>{profileDetails.bio}</p> : null}
+            {profileMember ? (
+              <div className="psec">
+                <h3>In this room</h3>
+                <p className="mu">
+                  {profileMember.role === 'owner' ? 'Room creator' : 'Member'}
+                  {profileMember.joined_at ? ` · joined ${fmtWhen(profileMember.joined_at)}` : ''}
+                </p>
+              </div>
+            ) : null}
+            {sharedRooms.length > 0 ? (
+              <div className="psec">
+                <h3>Rooms together</h3>
+                {sharedRooms.map((r) => (
+                  <button
+                    key={r.slug}
+                    type="button"
+                    className="prow"
+                    onClick={() => {
+                      profileRef.current?.close();
+                      openRoomBySlug(r.slug);
+                    }}
+                  >
+                    <Avatar name={roomDisplayName(r)} imageUrl={r.peer?.avatar_url} />
+                    <span>{roomDisplayName(r)}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <div className="acts">
+              {isSelfProfile ? (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    profileRef.current?.close();
+                    openSettings();
+                  }}
+                >
+                  Edit profile
+                </button>
+              ) : (
+                <button type="button" className="btn" onClick={() => void handleProfileMessage()}>
+                  Message
+                </button>
+              )}
+            </div>
+          </>
+        ) : null}
+      </dialog>
 
       <nav className="mnav" aria-label="Screens">
         <button
