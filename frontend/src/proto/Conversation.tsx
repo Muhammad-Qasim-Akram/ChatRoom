@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { tokenStore } from '../auth/tokenStore';
 import { refreshAccessToken } from '../auth/session';
-import { getMessages, getRoom, markRead } from '../api/chat';
+import { deleteMessage, getMessages, getRoom, markRead } from '../api/chat';
 import { compressImage, getDownloadUrl, getThumbnailUrl, uploadFile } from '../api/files';
 import { parseUtc } from '../utils/time';
 import type { AttachmentDto, MessageDto } from '../types';
@@ -302,7 +302,7 @@ function FileAttachment({ attachment }: { attachment: VMAttachment }) {
   };
 
   return (
-    <div style={{ marginTop: 6 }}>
+    <div className="att">
       {isImage && thumb ? (
         <img
           src={thumb}
@@ -338,7 +338,11 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   const [recSeconds, setRecSeconds] = useState(0);
   const [sendingVoice, setSendingVoice] = useState(false);
   const [typingUsers, setTypingUsers] = useState<string[]>([]);
-  const [openBarId, setOpenBarId] = useState<number | null>(null);
+  const [ctx, setCtx] = useState<{ x: number; y: number; id: number } | null>(null);
+  const [menuConfirm, setMenuConfirm] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [confirmBulk, setConfirmBulk] = useState(false);
   const longPressTimerRef = useRef<number | undefined>(undefined);
   const longPressFiredRef = useRef(false);
 
@@ -964,6 +968,104 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
 
   const clearLongPress = () => window.clearTimeout(longPressTimerRef.current);
 
+  const handleDeleteMessage = async (m: VM) => {
+    if (m.id <= 0) return;
+    const snapshot = messages;
+    setMessages((prev) => prev.filter((x) => x.id !== m.id));
+    try {
+      await deleteMessage(m.id);
+    } catch {
+      setMessages(snapshot);
+      onToast('Could not delete this message.');
+    }
+  };
+
+  const exitSelection = () => {
+    setSelectionMode(false);
+    setSelectedIds([]);
+    setConfirmBulk(false);
+  };
+
+  const toggleSelect = (id: number) => {
+    if (selectedIds.includes(id)) {
+      const next = selectedIds.filter((x) => x !== id);
+      setSelectedIds(next);
+      if (next.length === 0) exitSelection();
+    } else {
+      setSelectedIds([...selectedIds, id]);
+    }
+  };
+
+  const enterSelect = (id: number) => {
+    setSelectionMode(true);
+    setSelectedIds([id]);
+    setConfirmBulk(false);
+    setCtx(null);
+    setMenuConfirm(false);
+  };
+
+  const deleteSelected = async () => {
+    const targets = messages.filter((m) => selectedIds.includes(m.id));
+    const own = targets.filter((m) => m.sender_username === meUsername);
+    const skipped = targets.length - own.length;
+    const snapshot = messages;
+    const ownIds = new Set(own.map((m) => m.id));
+    setMessages((prev) => prev.filter((x) => !ownIds.has(x.id)));
+    exitSelection();
+    let failed = 0;
+    for (const m of own) {
+      try {
+        await deleteMessage(m.id);
+      } catch {
+        failed += 1;
+      }
+    }
+    if (failed > 0) {
+      setMessages(snapshot);
+      onToast(`Could not delete ${failed} message${failed === 1 ? '' : 's'}.`);
+    } else {
+      onToast(
+        `Deleted ${own.length} message${own.length === 1 ? '' : 's'}` +
+          (skipped > 0 ? ` · ${skipped} not yours were kept` : '')
+      );
+    }
+  };
+
+  const copyMessageText = async (m: VM) => {
+    setCtx(null);
+    try {
+      await navigator.clipboard.writeText(m.content);
+      onToast('Copied');
+    } catch {
+      onToast('Could not copy this message.');
+    }
+  };
+
+  useEffect(() => {
+    if (!ctx && !selectionMode) return;
+    const onDown = (e: PointerEvent) => {
+      if (ctx && !(e.target as HTMLElement | null)?.closest('.ctxmenu')) {
+        setCtx(null);
+        setMenuConfirm(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (ctx) {
+        setCtx(null);
+        setMenuConfirm(false);
+      } else if (selectionMode) {
+        exitSelection();
+      }
+    };
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [ctx, selectionMode]);
+
   const loadOlder = async () => {
     const el = msgsRef.current;
     if (!el || !slug || loadingOlderRef.current || loading) return;
@@ -1007,14 +1109,33 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     return (
       <div
         key={`${m.id}-${m.clientId ?? ''}`}
-        className={`m${mine ? ' me' : ''}`}
+        className={`m${mine ? ' me' : ''}${selectedIds.includes(m.id) ? ' sel' : ''}`}
+        onContextMenu={(e) => {
+          if (m.id <= 0) return;
+          e.preventDefault();
+          if (selectionMode) return;
+          setMenuConfirm(false);
+          setCtx({
+            x: Math.min(e.clientX, window.innerWidth - 256),
+            y: Math.min(e.clientY, window.innerHeight - 218),
+            id: m.id,
+          });
+        }}
+        onClickCapture={(e) => {
+          if (!selectionMode || m.id <= 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          toggleSelect(m.id);
+        }}
         onPointerDown={(e) => {
           if (e.pointerType !== 'touch' || m.id <= 0) return;
           longPressFiredRef.current = false;
           clearLongPress();
           longPressTimerRef.current = window.setTimeout(() => {
             longPressFiredRef.current = true;
-            setOpenBarId((cur) => (cur === m.id ? null : m.id));
+            setSelectionMode(true);
+            setSelectedIds([m.id]);
+            setConfirmBulk(false);
             try {
               navigator.vibrate?.(10);
             } catch {
@@ -1026,8 +1147,17 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         onPointerCancel={() => clearLongPress()}
         onPointerLeave={() => clearLongPress()}
       >
+        {selectionMode ? (
+          <span className={`selcheck${selectedIds.includes(m.id) ? '' : ' off'}`} aria-hidden="true">
+            {selectedIds.includes(m.id) ? (
+              <svg viewBox="0 0 24 24">
+                <path d="M20 6L9 17l-5-5" />
+              </svg>
+            ) : null}
+          </span>
+        ) : null}
         {m.id > 0 ? (
-          <span className={`rbar${openBarId === m.id ? ' open' : ''}`} role="group" aria-label="React to message">
+          <span className="rbar" role="group" aria-label="React to message">
             {REACT_EMOJIS.map((e) => {
               const mineOn = m.reactions.some((r) => r.username === meUsername && r.emoji === e);
               return (
@@ -1037,10 +1167,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                   className={mineOn ? 'on' : ''}
                   aria-label={`React with ${e}`}
                   aria-pressed={mineOn}
-                  onClick={() => {
-                    toggleReaction(m, e);
-                    setOpenBarId(null);
-                  }}
+                  onClick={() => toggleReaction(m, e)}
                 >
                   {e}
                 </button>
@@ -1061,9 +1188,11 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
               }}
             >
               {m.content}
-              {otherAtts.map((a) => (
-                <FileAttachment key={a.id} attachment={a} />
-              ))}
+              <span className="attlist">
+                {otherAtts.map((a) => (
+                  <FileAttachment key={a.id} attachment={a} />
+                ))}
+              </span>
             </div>
           </>
         ) : otherAtts.length > 0 ? (
@@ -1118,10 +1247,65 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   };
 
   const typingLabel = typingUsers[0];
+  const ownSelectedCount = messages.filter(
+    (m) => selectedIds.includes(m.id) && m.sender_username === meUsername
+  ).length;
+  const skippedSelectedCount = selectedIds.length - ownSelectedCount;
+  const ctxMessage = ctx ? messages.find((m) => m.id === ctx.id) : undefined;
 
   return (
     <>
-      <div className="msgs" id="msgs" aria-live="polite" ref={msgsRef} onScroll={() => void loadOlder()}>
+      {selectionMode ? (
+        <div className="selbar" role="toolbar" aria-label="Selected messages">
+          {confirmBulk ? (
+            <>
+              <span className="selq">
+                Delete {ownSelectedCount} message{ownSelectedCount === 1 ? '' : 's'} for everyone?
+                {skippedSelectedCount > 0 ? ` ${skippedSelectedCount} not yours will stay.` : ''}
+              </span>
+              <button type="button" className="selbtn" onClick={() => setConfirmBulk(false)}>
+                Cancel
+              </button>
+              <button type="button" className="selbtn danger" onClick={() => void deleteSelected()}>
+                Delete
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" className="ib" aria-label="Exit selection" onClick={exitSelection}>
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M18 6 6 18M6 6l12 12" />
+                </svg>
+              </button>
+              <b>{selectedIds.length} selected</b>
+              {skippedSelectedCount > 0 ? <span className="mu">{skippedSelectedCount} not yours</span> : null}
+              <span style={{ flex: 1 }} />
+              <button
+                type="button"
+                className="ib del"
+                aria-label="Delete selected messages"
+                disabled={ownSelectedCount === 0}
+                onClick={() => setConfirmBulk(true)}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 7h16M10 7V5a1 1 0 011-1h4a1 1 0 011 1v2m3 0l-1 13a2 2 0 01-2 2H8a2 2 0 01-2-2L5 7M10 11v6M14 11v6" />
+                </svg>
+              </button>
+            </>
+          )}
+        </div>
+      ) : null}
+      <div
+        className={`msgs${selectionMode ? ' selmode' : ''}`}
+        id="msgs"
+        aria-live="polite"
+        ref={msgsRef}
+        onScroll={() => {
+          setCtx(null);
+          setMenuConfirm(false);
+          void loadOlder();
+        }}
+      >
         {loading ? (
           <>
             <div className="sk" style={{ width: '60%' }} />
@@ -1298,6 +1482,102 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           </>
         )}
       </form>
+      {ctx && ctxMessage ? (
+        <div
+          className="ctxmenu"
+          style={{ left: ctx.x, top: ctx.y }}
+          role="menu"
+          aria-label="Message actions"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {menuConfirm ? (
+            <>
+              <p className="ctxq">Delete this message for everyone?</p>
+              <div className="ctxrow">
+                <button type="button" className="ctxbtn" onClick={() => setMenuConfirm(false)}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="ctxbtn danger"
+                  onClick={() => {
+                    const t = ctxMessage;
+                    setCtx(null);
+                    setMenuConfirm(false);
+                    void handleDeleteMessage(t);
+                  }}
+                >
+                  Delete
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="ctxreact" role="group" aria-label="React">
+                {REACT_EMOJIS.map((e) => {
+                  const mineOn = ctxMessage.reactions.some(
+                    (r) => r.username === meUsername && r.emoji === e
+                  );
+                  return (
+                    <button
+                      key={e}
+                      type="button"
+                      className={mineOn ? 'on' : ''}
+                      aria-label={`React with ${e}`}
+                      aria-pressed={mineOn}
+                      onClick={() => {
+                        toggleReaction(ctxMessage, e);
+                        setCtx(null);
+                      }}
+                    >
+                      {e}
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="ctxdiv" />
+              <button
+                type="button"
+                className="ctxitem"
+                role="menuitem"
+                onClick={() => enterSelect(ctxMessage.id)}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M9 11l3 3L22 4M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h9" />
+                </svg>
+                Select
+              </button>
+              {ctxMessage.content ? (
+                <button
+                  type="button"
+                  className="ctxitem"
+                  role="menuitem"
+                  onClick={() => void copyMessageText(ctxMessage)}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="9" y="9" width="13" height="13" rx="2" />
+                    <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
+                  </svg>
+                  Copy text
+                </button>
+              ) : null}
+              {ctxMessage.sender_username === meUsername ? (
+                <button
+                  type="button"
+                  className="ctxitem danger"
+                  role="menuitem"
+                  onClick={() => setMenuConfirm(true)}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M4 7h16M10 7V5a1 1 0 011-1h4a1 1 0 011 1v2m3 0l-1 13a2 2 0 01-2 2H8a2 2 0 01-2-2L5 7M10 11v6M14 11v6" />
+                  </svg>
+                  Delete
+                </button>
+              ) : null}
+            </>
+          )}
+        </div>
+      ) : null}
     </>
   );
 }

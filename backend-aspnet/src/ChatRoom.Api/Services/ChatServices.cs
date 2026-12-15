@@ -10,6 +10,17 @@ using System.Security.Cryptography;
 
 namespace ChatRoom.Api.Services;
 
+// Single source of truth for avatar URLs in DTO projections: when the user has
+// an avatar file, the API path is derived from AvatarFileId (the profile mapper
+// does the same); the raw Profile.AvatarUrl column is only a legacy fallback.
+internal static class AvatarUrls
+{
+    public static string Of(User user) =>
+        user.AvatarFileId is not null
+            ? $"/api/files/avatars/{user.AvatarFileId.Value}"
+            : user.Profile?.AvatarUrl ?? "";
+}
+
 // ============================ PRIVACY POLICY ============================
 
 public interface IPrivacyPolicy
@@ -509,7 +520,7 @@ public class RoomsService : IRoomsService
             Id = m.User.Id,
             Username = m.User.Username,
             DisplayName = string.IsNullOrEmpty(m.User.DisplayName) ? m.User.Username : m.User.DisplayName,
-            AvatarUrl = m.User.Profile?.AvatarUrl ?? "",
+            AvatarUrl = AvatarUrls.Of(m.User),
         }).ToList();
 
         return new RoomDetailDto
@@ -827,7 +838,7 @@ public class RoomsService : IRoomsService
                         Id = u.Id,
                         Username = u.Username,
                         DisplayName = string.IsNullOrEmpty(u.DisplayName) ? u.Username : u.DisplayName,
-                        AvatarUrl = u.Profile?.AvatarUrl ?? "",
+                        AvatarUrl = AvatarUrls.Of(u),
                     });
                     if (results.Count >= 10) break;
                 }
@@ -849,7 +860,7 @@ public class RoomsService : IRoomsService
                         Id = exactEmailUser.Id,
                         Username = exactEmailUser.Username,
                         DisplayName = string.IsNullOrEmpty(exactEmailUser.DisplayName) ? exactEmailUser.Username : exactEmailUser.DisplayName,
-                        AvatarUrl = exactEmailUser.Profile?.AvatarUrl ?? "",
+                        AvatarUrl = AvatarUrls.Of(exactEmailUser),
                     });
                 }
             }
@@ -991,7 +1002,7 @@ public class RoomsService : IRoomsService
                         {
                             Username = peerMember.User.Username,
                             DisplayName = string.IsNullOrEmpty(peerMember.User.DisplayName) ? peerMember.User.Username : peerMember.User.DisplayName,
-                            AvatarUrl = peerMember.User.Profile?.AvatarUrl ?? "",
+                            AvatarUrl = AvatarUrls.Of(peerMember.User),
                             IsOnline = showOnline ? (peerMember.User.Profile?.IsOnline ?? false) : null,
                         };
                         name = peer.Username;
@@ -1021,7 +1032,7 @@ public class RoomsService : IRoomsService
                     {
                         Username = m.User.Username,
                         DisplayName = string.IsNullOrEmpty(m.User.DisplayName) ? m.User.Username : m.User.DisplayName,
-                        AvatarUrl = m.User.Profile?.AvatarUrl ?? "",
+                        AvatarUrl = AvatarUrls.Of(m.User),
                     }).ToList();
                 }
 
@@ -1317,7 +1328,7 @@ public class RoomsService : IRoomsService
         {
             Username = m.User.Username,
             DisplayName = string.IsNullOrEmpty(m.User.DisplayName) ? m.User.Username : m.User.DisplayName,
-            AvatarUrl = m.User.Profile?.AvatarUrl ?? "",
+            AvatarUrl = AvatarUrls.Of(m.User),
             Role = m.Role,
             JoinedAt = m.JoinedAt,
             IsOnline = m.UserId == userId
@@ -1413,7 +1424,7 @@ public class RoomsService : IRoomsService
         {
             Username = m.User.Username,
             DisplayName = string.IsNullOrEmpty(m.User.DisplayName) ? m.User.Username : m.User.DisplayName,
-            AvatarUrl = m.User.Profile?.AvatarUrl ?? "",
+            AvatarUrl = AvatarUrls.Of(m.User),
         }).ToList();
     }
 
@@ -1430,7 +1441,7 @@ public class RoomsService : IRoomsService
         {
             Username = member.User.Username,
             DisplayName = string.IsNullOrEmpty(member.User.DisplayName) ? member.User.Username : member.User.DisplayName,
-            AvatarUrl = member.User.Profile?.AvatarUrl ?? "",
+            AvatarUrl = AvatarUrls.Of(member.User),
             IsOnline = showOnline ? (member.User.Profile?.IsOnline ?? false) : null,
         };
     }
@@ -2157,13 +2168,9 @@ public class ProfileService : IProfileService
         var settings = user.Settings;
         var showOnline = isSelf || (settings?.ShowOnline ?? true);
 
-        // Build avatar URL from file ID. The avatar endpoint returns a
-        // presigned download URL as JSON; the client resolves this path.
-        string avatarUrl = p.AvatarUrl;
-        if (user.AvatarFileId is not null)
-        {
-            avatarUrl = $"/api/files/avatars/{user.AvatarFileId.Value}";
-        }
+        // Derived from AvatarFileId when set (see AvatarUrls); the avatar
+        // endpoint returns a presigned download URL as JSON.
+        string avatarUrl = AvatarUrls.Of(user);
 
         return new UserProfileDto
         {

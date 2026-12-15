@@ -1600,7 +1600,7 @@ export default function ChatRoomApp() {
                       : presence[m.username];
                   return (
                     <div key={m.username} className="row">
-                      <Avatar name={m.display_name || m.username} imageUrl={m.avatar_url} online={online} onClick={() => openProfile(m.username, m.display_name || m.username, m.avatar_url)} />
+                      <Avatar name={m.display_name || m.username} imageUrl={m.username === meUsername && myProfile?.avatar_url ? myProfile.avatar_url : m.avatar_url} online={online} onClick={() => openProfile(m.username, m.display_name || m.username, m.avatar_url)} />
                       <span className="tx">
                         <b>{m.display_name || m.username}</b>
                         <small>
