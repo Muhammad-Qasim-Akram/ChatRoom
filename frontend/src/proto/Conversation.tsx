@@ -35,6 +35,14 @@ interface UploadVM {
   failed: boolean;
   awaitingChoice?: boolean;
   uploadId?: number;
+  previewUrl?: string;
+}
+
+interface FlySpec {
+  rect: DOMRect;
+  html?: string;
+  text?: string;
+  delay: number;
 }
 
 function fmtBytes(bytes: number): string {
@@ -61,6 +69,56 @@ function choiceNoteFor(file: File): string {
   if (file.type.startsWith('video/')) return `Video · ${size} — compress before sending?`;
   if (file.type.startsWith('audio/')) return `Audio · ${size} — send this file?`;
   return `File · ${size} — send this attachment?`;
+}
+
+const REC_BARS = 36;
+const REC_PEAKS: number[] = Array.from({ length: REC_BARS }, (_, i) => {
+  const v = (0.35 + 0.65 * Math.abs(Math.sin(i * 1.7))) * (0.6 + 0.4 * Math.sin(i * 0.31));
+  return Math.max(14, Math.round(Math.min(1, v) * 100));
+});
+
+function uploadIcon(mime: string | undefined) {
+  if (mime?.startsWith('image/')) {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3" y="5" width="18" height="14" rx="2" />
+        <circle cx="8.5" cy="10" r="1.6" />
+        <path d="M4 18l5-5 3 3 3-3 5 5" />
+      </svg>
+    );
+  }
+  if (mime?.startsWith('video/')) {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3" y="5" width="18" height="14" rx="3" />
+        <path d="M10 9.5v5l4.5-2.5z" />
+      </svg>
+    );
+  }
+  if (mime?.startsWith('audio/')) {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M9 18V6l10-2v11" />
+        <circle cx="6.5" cy="18" r="2.5" />
+        <circle cx="16.5" cy="15" r="2.5" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M7 3h7l4 4v14H7z" />
+      <path d="M14 3v4h4" />
+    </svg>
+  );
+}
+
+function compWaveHeights(name: string): number[] {
+  let seed = 0;
+  for (let i = 0; i < name.length; i += 1) seed += name.charCodeAt(i) * (i + 3);
+  return Array.from({ length: 28 }, (_, i) => {
+    const v = (0.3 + 0.7 * Math.abs(Math.sin(i * 1.7 + seed * 0.37))) * (0.55 + 0.45 * Math.sin(i * 0.31 + seed));
+    return Math.round(Math.max(0.18, Math.min(1, v)) * 100);
+  });
 }
 
 interface ConversationProps {
@@ -729,39 +787,45 @@ function FileAttachment({ attachment, autoDownload = true }: { attachment: VMAtt
           <span className="attbtns">
             <button
               type="button"
-              className="attbtn"
+              className="ib"
+              aria-label={downloading ? 'Downloading audio' : 'Download audio'}
+              title={downloading ? 'Downloading…' : 'Download'}
               disabled={downloading || attachment.id <= 0}
               onClick={(e) => {
                 e.stopPropagation();
                 void fetchIntoPlayer();
               }}
             >
-              {downloading ? 'Downloading…' : 'Download'}
+              {DownloadIcon}
             </button>
           </span>
         ) : (
           <span className="attbtns">
             <button
               type="button"
-              className="attbtn"
+              className="ib"
+              aria-label={`Download ${attachment.name}`}
+              title="Download"
               disabled={attachment.id <= 0}
               onClick={(e) => {
                 e.stopPropagation();
                 void downloadAttachment(attachment);
               }}
             >
-              Download
+              {DownloadIcon}
             </button>
             <button
               type="button"
-              className="attbtn"
+              className="ib"
+              aria-label={`Save ${attachment.name}`}
+              title="Save"
               disabled={attachment.id <= 0}
               onClick={(e) => {
                 e.stopPropagation();
                 void saveAttachment(attachment);
               }}
             >
-              Save
+              {SaveIcon}
             </button>
           </span>
         )
@@ -807,6 +871,14 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   const chunksRef = useRef<Blob[]>([]);
   const recTimerRef = useRef<number | undefined>(undefined);
   const recMimeRef = useRef('');
+  const compRef = useRef<HTMLFormElement | null>(null);
+  const taRef = useRef<HTMLTextAreaElement | null>(null);
+  const previewUrlRef = useRef<Map<number, string>>(new Map());
+  const recBarRefs = useRef<(HTMLElement | null)[]>([]);
+  const recRafRef = useRef(0);
+  const recCtxRef = useRef<AudioContext | null>(null);
+  const recAnRef = useRef<AnalyserNode | null>(null);
+  const recFreqRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const slugRef = useRef(slug);
   slugRef.current = slug;
   const lastReadRef = useRef(0);
@@ -827,6 +899,8 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     setLoading(true);
     setMessages([]);
     setUploads([]);
+    previewUrlRef.current.forEach((url) => URL.revokeObjectURL(url));
+    previewUrlRef.current.clear();
     choiceFilesRef.current.clear();
     setPending([]);
     setTypingUsers([]);
@@ -1031,7 +1105,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
 
   useEffect(() => {
     scrollBottom();
-  }, [messages.length, uploads.length, typingUsers.length, scrollBottom]);
+  }, [messages.length, typingUsers.length, scrollBottom]);
 
   useEffect(() => {
     if (!slug) return;
@@ -1056,6 +1130,12 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   useEffect(
     () => () => {
       window.clearInterval(recTimerRef.current);
+      cancelAnimationFrame(recRafRef.current);
+      recAnRef.current = null;
+      recFreqRef.current = null;
+      const ctx = recCtxRef.current;
+      recCtxRef.current = null;
+      if (ctx) void ctx.close().catch(() => undefined);
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
       mediaRef.current = null;
@@ -1079,6 +1159,78 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     }
     window.clearTimeout(typingSentRef.current.timer);
     typingSentRef.current.timer = window.setTimeout(() => sendTyping('stop'), 2500);
+  };
+
+  const growTextarea = (el: HTMLTextAreaElement | null) => {
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+    el.style.overflowY = el.scrollHeight > 132 ? 'auto' : 'hidden';
+  };
+
+  useEffect(() => {
+    if (input === '') growTextarea(taRef.current);
+  }, [input]);
+
+  const releasePreview = (key: number) => {
+    const url = previewUrlRef.current.get(key);
+    if (url) {
+      URL.revokeObjectURL(url);
+      previewUrlRef.current.delete(key);
+    }
+  };
+
+  const spawnFlyToChat = (specs: FlySpec[]) => {
+    if (specs.length === 0 || VOICE_CALM) return;
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const msgs = msgsRef.current;
+        if (msgs) msgs.scrollTop = msgs.scrollHeight;
+        const mine = msgs?.querySelectorAll('.m.me');
+        const last = mine && mine.length > 0 ? mine[mine.length - 1] : null;
+        if (!last) return;
+        const inner = last.querySelector<HTMLElement>('.vn, .b') ?? last;
+        const target = inner.getBoundingClientRect();
+        specs.forEach((spec) => {
+          let node: HTMLElement | null = null;
+          if (spec.html) {
+            const holder = document.createElement('div');
+            holder.innerHTML = spec.html;
+            const first = holder.firstElementChild;
+            if (first instanceof HTMLElement) node = first;
+          } else {
+            node = document.createElement('div');
+            node.className = 'flytext';
+            node.textContent = spec.text ?? '';
+          }
+          if (!node) return;
+          const r = spec.rect;
+          node.style.cssText += `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;${
+            spec.html ? `height:${r.height}px;` : ''
+          }margin:0;z-index:90;pointer-events:none;overflow:hidden;box-sizing:border-box;`;
+          document.body.appendChild(node);
+          const dx = target.left - r.left;
+          const dy = target.top - r.top;
+          const sx = Math.max(0.18, Math.min(1, target.width / Math.max(1, r.width)));
+          const sy = Math.max(0.18, Math.min(1, target.height / Math.max(1, r.height)));
+          const anim = node.animate(
+            [
+              { transform: 'translate(0px, 0px) scale(1, 1)', opacity: 1 },
+              {
+                transform: `translate(${dx * 1.04}px, ${dy * 1.04}px) scale(${sx * 1.06}, ${sy * 1.06})`,
+                opacity: 1,
+                offset: 0.72,
+              },
+              { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, opacity: 0 },
+            ],
+            { duration: 540, delay: spec.delay, easing: 'cubic-bezier(.22, .9, .3, 1.15)', fill: 'backwards' }
+          );
+          const cleanup = () => node?.remove();
+          anim.finished.then(cleanup).catch(cleanup);
+          window.setTimeout(cleanup, 1400 + spec.delay);
+        });
+      })
+    );
   };
 
   const startUpload = async (
@@ -1187,8 +1339,21 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   };
 
   const cancelChoice = (key: number) => {
+    releasePreview(key);
     choiceFilesRef.current.delete(key);
     setUploads((prev) => prev.filter((u) => u.key !== key));
+  };
+
+  const removeUpload = (u: UploadVM) => {
+    if (u.awaitingChoice) {
+      cancelChoice(u.key);
+      return;
+    }
+    releasePreview(u.key);
+    setUploads((prev) => prev.filter((x) => x.key !== u.key));
+    if (u.uploadId !== undefined) {
+      setPending((prev) => prev.filter((a) => a.upload_id !== u.uploadId));
+    }
   };
 
   const onFiles = (list: FileList | null) => {
@@ -1201,6 +1366,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     files.forEach((f) => {
       const key = ++uploadKeyRef.current;
       choiceFilesRef.current.set(key, f);
+      if (f.type.startsWith('image/')) previewUrlRef.current.set(key, URL.createObjectURL(f));
       setUploads((prev) => [
         ...prev,
         {
@@ -1213,6 +1379,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           done: false,
           failed: false,
           awaitingChoice: true,
+          previewUrl: previewUrlRef.current.get(key),
         },
       ]);
     });
@@ -1283,15 +1450,43 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     const text = input.trim();
     const attachments = pendingRef.current;
     if (!text && attachments.length === 0) return;
+    const specs: FlySpec[] = [];
+    const previewEls = compRef.current
+      ? Array.from(compRef.current.querySelectorAll<HTMLElement>('[data-upload-key]'))
+      : [];
+    previewEls.slice(0, 3).forEach((el, i) => {
+      specs.push({ rect: el.getBoundingClientRect(), html: el.outerHTML, delay: i * 45 });
+    });
+    if (specs.length === 0 && text) {
+      const box = compRef.current?.querySelector<HTMLElement>('.compbox');
+      const rect = taRef.current?.getBoundingClientRect() ?? box?.getBoundingClientRect();
+      if (rect) specs.push({ rect, text, delay: 0 });
+    }
     if (!(await deliver(text, attachments))) return;
     const sentUploadIds = new Set(attachments.map((a) => a.upload_id));
+    const sentKeys = uploads
+      .filter((u) => u.uploadId !== undefined && sentUploadIds.has(u.uploadId))
+      .map((u) => u.key);
     setPending([]);
     setUploads((prev) => prev.filter((u) => !(u.done && u.uploadId !== undefined && sentUploadIds.has(u.uploadId))));
     setInput('');
+    spawnFlyToChat(specs);
+    if (sentKeys.length > 0) {
+      window.setTimeout(() => sentKeys.forEach((k) => releasePreview(k)), 700);
+    }
   };
 
   const stopStream = () => {
     window.clearInterval(recTimerRef.current);
+    cancelAnimationFrame(recRafRef.current);
+    recAnRef.current = null;
+    recFreqRef.current = null;
+    const ctx = recCtxRef.current;
+    recCtxRef.current = null;
+    if (ctx) void ctx.close().catch(() => undefined);
+    recBarRefs.current.forEach((b) => {
+      if (b) b.style.transform = '';
+    });
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
   };
@@ -1383,6 +1578,43 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       rec.start(200);
       setRecSeconds(0);
       setRecording(true);
+      if (!VOICE_CALM) {
+        try {
+          const AC =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          if (AC) {
+            const ctx = new AC();
+            const src = ctx.createMediaStreamSource(stream);
+            const an = ctx.createAnalyser();
+            an.fftSize = 256;
+            an.smoothingTimeConstant = 0.72;
+            src.connect(an);
+            recCtxRef.current = ctx;
+            recAnRef.current = an;
+            recFreqRef.current = new Uint8Array(an.frequencyBinCount);
+            cancelAnimationFrame(recRafRef.current);
+            const loop = () => {
+              recRafRef.current = requestAnimationFrame(loop);
+              const analyser = recAnRef.current;
+              const buf = recFreqRef.current;
+              if (!analyser || !buf) return;
+              analyser.getByteFrequencyData(buf);
+              for (let i = 0; i < REC_BARS; i += 1) {
+                const bar = recBarRefs.current[i];
+                if (!bar) continue;
+                const v = buf[Math.floor((i / REC_BARS) * buf.length * 0.8)] / 255;
+                bar.style.transform = `scaleY(${0.3 + v * 1.3})`;
+                bar.style.opacity = `${0.55 + v * 0.45}`;
+              }
+            };
+            recRafRef.current = requestAnimationFrame(loop);
+          }
+        } catch {
+          recAnRef.current = null;
+          recFreqRef.current = null;
+        }
+      }
       sendTyping('stop');
       const startedAt = Date.now();
       window.clearInterval(recTimerRef.current);
@@ -1708,6 +1940,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   };
 
   const typingLabel = typingUsers[0];
+  const canSend = input.trim().length > 0 || pending.length > 0;
   const ownSelectedCount = messages.filter(
     (m) => selectedIds.includes(m.id) && m.sender_username === meUsername
   ).length;
@@ -1796,7 +2029,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
             <h3>No rooms yet</h3>
             <p>Create a room or join one from Discover.</p>
           </div>
-        ) : messages.length === 0 && uploads.length === 0 ? (
+        ) : messages.length === 0 ? (
           <div className="idle">
             <h3>Say hello to {roomName}</h3>
             <p>Messages you send here show up for everyone in the room.</p>
@@ -1804,54 +2037,6 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         ) : (
           <>
             {messages.map(renderMessage)}
-            {uploads.map((u) => (
-              <div key={u.key} className="m me">
-                <div className="up">
-                  <div className="r">
-                    <span>
-                      {u.name} · {fmtBytes(u.size)}
-                    </span>
-                    <span className="pc">{Math.round(u.progress * 100)}%</span>
-                  </div>
-                  <div className="bar">
-                    <i style={{ width: `${Math.round(u.progress * 100)}%` }} />
-                  </div>
-                  <div className="mu nt" style={{ marginTop: 7 }}>
-                    {u.note}
-                  </div>
-                  {u.awaitingChoice ? (
-                    <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-                      {canCompressMime(u.mime) ? (
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ padding: '8px 14px' }}
-                          onClick={() => void chooseCompress(u.key)}
-                        >
-                          Compress
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="btn g"
-                        style={{ padding: '8px 14px' }}
-                        onClick={() => void chooseOriginal(u.key)}
-                      >
-                        Send original
-                      </button>
-                      <button
-                        type="button"
-                        className="btn g"
-                        style={{ padding: '8px 14px' }}
-                        onClick={() => cancelChoice(u.key)}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-            ))}
             {typingLabel ? (
               <div className="m">
                 <div className="b typing" aria-label={`${typingLabel} is typing`}>
@@ -1867,6 +2052,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       <form
         className="comp"
         id="form"
+        ref={compRef}
         onPaste={(e) => {
           const files = e.clipboardData?.files;
           if (files && files.length > 0) {
@@ -1896,60 +2082,147 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
             e.target.value = '';
           }}
         />
+        <div className="compbox">
+          {uploads.length > 0 ? (
+            <div className="compatts">
+              {uploads.map((u) => (
+                <div key={u.key} className="compatt" data-upload-key={u.key}>
+                  <div className="compatt-ic">
+                    {u.previewUrl ? <img src={u.previewUrl} alt="" /> : uploadIcon(u.mime)}
+                  </div>
+                  <div className="compatt-main">
+                    <div className="compatt-name">
+                      {u.name} · {fmtBytes(u.size)}
+                    </div>
+                    {u.mime?.startsWith('audio/') ? (
+                      <div className="compwave" aria-hidden="true">
+                        {compWaveHeights(u.name).map((h, i) => (
+                          <i key={i} style={{ '--h': `${h}%` } as React.CSSProperties} />
+                        ))}
+                      </div>
+                    ) : null}
+                    {!u.done && !u.awaitingChoice ? (
+                      <div
+                        className="bar"
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round(u.progress * 100)}
+                        aria-label={`Uploading ${u.name}`}
+                      >
+                        <i style={{ width: `${Math.round(u.progress * 100)}%` }} />
+                      </div>
+                    ) : null}
+                    <div className="compatt-note">
+                      {!u.done && !u.awaitingChoice ? `${Math.round(u.progress * 100)}% · ` : ''}
+                      {u.note}
+                    </div>
+                    {u.awaitingChoice ? (
+                      <div className="compatt-acts">
+                        {canCompressMime(u.mime) ? (
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ padding: '8px 14px' }}
+                            onClick={() => void chooseCompress(u.key)}
+                          >
+                            Compress
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="btn g"
+                          style={{ padding: '8px 14px' }}
+                          onClick={() => void chooseOriginal(u.key)}
+                        >
+                          Send original
+                        </button>
+                        <button
+                          type="button"
+                          className="btn g"
+                          style={{ padding: '8px 14px' }}
+                          onClick={() => cancelChoice(u.key)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                  {u.done || u.failed ? (
+                    <button
+                      type="button"
+                      className="compatt-x"
+                      aria-label={`Remove ${u.name}`}
+                      onClick={() => removeUpload(u)}
+                    >
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M6 6l12 12M18 6L6 18" />
+                      </svg>
+                    </button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
         {recording ? (
           <>
-            <button
-              type="button"
-              className="ib"
-              aria-label="Cancel recording"
-              onClick={() => void finishRecording(false)}
-            >
-              <svg viewBox="0 0 24 24">
-                <path d="M6 6l12 12M18 6L6 18" />
-              </svg>
-            </button>
-            <div
-              style={{
-                flex: 1,
-                height: 48,
-                borderRadius: 24,
-                border: '1px solid var(--ln)',
-                background: 'var(--card)',
-                padding: '0 18px',
-                minWidth: 0,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 10,
-              }}
-              aria-live="polite"
-            >
-              <span className="on" style={{ background: '#c4452f', width: 10, height: 10 }} aria-hidden="true" />
-              <span style={{ fontWeight: 600 }}>Recording</span>
-              <span className="tm">{fmtDuration(recSeconds)}</span>
-              <span className="mu rechint" style={{ marginLeft: 'auto' }}>
-                Tap send when you’re done
-              </span>
+            <div className="recbar" aria-live="polite">
+              <button
+                type="button"
+                className="ib"
+                aria-label="Cancel recording"
+                onClick={() => void finishRecording(false)}
+              >
+                <svg viewBox="0 0 24 24">
+                  <path d="M6 6l12 12M18 6L6 18" />
+                </svg>
+              </button>
+              <span className="recdot" aria-hidden="true" />
+              <div className="recwv" aria-hidden="true">
+                {REC_PEAKS.map((h, i) => (
+                  <i
+                    key={i}
+                    ref={(el) => {
+                      recBarRefs.current[i] = el;
+                    }}
+                    style={{ '--h': `${h}%` } as React.CSSProperties}
+                  />
+                ))}
+              </div>
+              <span className="rectime">{fmtDuration(recSeconds)}</span>
+              <span className="mu rechint">Tap send when you’re done</span>
+              <button
+                className="send"
+                aria-label="Send voice note"
+                type="button"
+                onClick={() => void finishRecording(true)}
+              >
+                <svg className="ico" viewBox="0 0 24 24">
+                  <path d="M21 3L10 14M21 3l-7 18-4-7-7-4z" />
+                </svg>
+              </button>
             </div>
-            <button
-              className="send"
-              aria-label="Send voice note"
-              type="button"
-              onClick={() => void finishRecording(true)}
-            >
-              <svg className="ico" viewBox="0 0 24 24">
-                <path d="M21 3L10 14M21 3l-7 18-4-7-7-4z" />
-              </svg>
-            </button>
           </>
         ) : (
-          <>
-            <input
+          <div className="comprow">
+            <textarea
               id="inp"
+              ref={taRef}
               placeholder="Type your message…"
               aria-label="Message"
               autoComplete="off"
+              rows={1}
               value={input}
-              onChange={(e) => handleInput(e.target.value)}
+              onChange={(e) => {
+                handleInput(e.target.value);
+                growTextarea(e.currentTarget);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  e.currentTarget.form?.requestSubmit();
+                }
+              }}
             />
             <button
               type="button"
@@ -1962,13 +2235,14 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                 <path d="M12 2a3 3 0 013 3v6a3 3 0 01-6 0V5a3 3 0 013-3zM5 11a7 7 0 0014 0M12 18v3" />
               </svg>
             </button>
-            <button className="send" aria-label="Send message" type="submit">
+            <button className="send" aria-label="Send message" type="submit" disabled={!canSend}>
               <svg className="ico" viewBox="0 0 24 24">
                 <path d="M21 3L10 14M21 3l-7 18-4-7-7-4z" />
               </svg>
             </button>
-          </>
+          </div>
         )}
+        </div>
       </form>
       {ctx && ctxMessage ? (
         <div
