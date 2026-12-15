@@ -185,6 +185,9 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   const [input, setInput] = useState('');
   const [uploads, setUploads] = useState<UploadVM[]>([]);
   const [pending, setPending] = useState<{ upload_id: number; name: string; mime: string; kind: 'file' | 'image' }[]>([]);
+  const [recording, setRecording] = useState(false);
+  const [recSeconds, setRecSeconds] = useState(0);
+  const [sendingVoice, setSendingVoice] = useState(false);
   const [typingUsers, setTypingUsers] = useState<string[]>([]);
 
   const msgsRef = useRef<HTMLDivElement | null>(null);
@@ -197,6 +200,11 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   const typingSentRef = useRef<{ at: number; timer: number | undefined }>({ at: 0, timer: undefined });
   const pendingRef = useRef(pending);
   pendingRef.current = pending;
+  const mediaRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const recTimerRef = useRef<number | undefined>(undefined);
+  const recMimeRef = useRef('');
   const slugRef = useRef(slug);
   slugRef.current = slug;
   const lastReadRef = useRef(0);
@@ -357,6 +365,16 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     []
   );
 
+  useEffect(
+    () => () => {
+      window.clearInterval(recTimerRef.current);
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      mediaRef.current = null;
+    },
+    [slug]
+  );
+
   const sendTyping = (state: 'start' | 'stop') => {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -378,7 +396,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   const startUpload = async (file: File) => {
     if (!roomId || !slug) {
       onToast('Open a room before attaching files.');
-      return;
+      return null;
     }
     const key = ++uploadKeyRef.current;
     const isImage = file.type.startsWith('image/');
@@ -417,9 +435,11 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         ...prev,
         { upload_id: res.uploadId, name: file.name, mime: file.type, kind: isImage ? 'image' : 'file' },
       ]);
+      return res.uploadId;
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Upload failed.';
       setUploads((prev) => prev.map((u) => (u.key === key ? { ...u, failed: true, note: message } : u)));
+      return null;
     }
   };
 
@@ -427,14 +447,14 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     Array.from(list ?? []).forEach((f) => void startUpload(f));
   };
 
-  const sendMessage = () => {
-    const text = input.trim();
-    const attachments = pendingRef.current;
-    if (!text && attachments.length === 0) return;
+  type PendingAtt = { upload_id: number; name: string; mime: string; kind: 'file' | 'image' };
+
+  const deliver = (text: string, attachments: PendingAtt[]): boolean => {
+    if (!text && attachments.length === 0) return false;
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       onToast('Not connected yet. Wait a moment and try again.');
-      return;
+      return false;
     }
     const clientId = window.crypto.randomUUID();
     if (attachments.length > 0) sentAttachmentsRef.current[clientId] = attachments;
@@ -459,10 +479,6 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         })),
       },
     ]);
-    const sentUploadIds = new Set(attachments.map((a) => a.upload_id));
-    setPending([]);
-    setUploads((prev) => prev.filter((u) => !(u.done && u.uploadId !== undefined && sentUploadIds.has(u.uploadId))));
-    setInput('');
     sendTyping('stop');
     ws.send(
       JSON.stringify({
@@ -472,6 +488,125 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         attachments: attachments.map((a) => ({ upload_id: a.upload_id, name: a.name })),
       })
     );
+    return true;
+  };
+
+  const sendMessage = () => {
+    const text = input.trim();
+    const attachments = pendingRef.current;
+    if (!text && attachments.length === 0) return;
+    if (!deliver(text, attachments)) return;
+    const sentUploadIds = new Set(attachments.map((a) => a.upload_id));
+    setPending([]);
+    setUploads((prev) => prev.filter((u) => !(u.done && u.uploadId !== undefined && sentUploadIds.has(u.uploadId))));
+    setInput('');
+  };
+
+  const stopStream = () => {
+    window.clearInterval(recTimerRef.current);
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+  };
+
+  const finishRecording = async (sendIt: boolean) => {
+    const rec = mediaRef.current;
+    if (!rec) return;
+    setRecording(false);
+    window.clearInterval(recTimerRef.current);
+    const mime = recMimeRef.current;
+    const blobPromise = new Promise<Blob | null>((resolve) => {
+      rec.onstop = () => {
+        stopStream();
+        resolve(
+          chunksRef.current.length > 0
+            ? new Blob(chunksRef.current, { type: mime.split(';')[0] })
+            : null
+        );
+      };
+    });
+    mediaRef.current = null;
+    try {
+      rec.stop();
+    } catch {
+      stopStream();
+    }
+    const blob = await blobPromise;
+    if (!sendIt) {
+      chunksRef.current = [];
+      return;
+    }
+    if (!blob || blob.size === 0) {
+      onToast('Nothing was recorded. Try again.');
+      return;
+    }
+    const ext = mime.includes('mp4')
+      ? 'm4a'
+      : mime.includes('ogg')
+        ? 'ogg'
+        : mime.includes('mpeg')
+          ? 'mp3'
+          : 'webm';
+    const baseMime = mime.split(';')[0];
+    const file = new File([blob], `voice-note.${ext}`, { type: baseMime });
+    setSendingVoice(true);
+    try {
+      const uploadId = await startUpload(file);
+      if (uploadId === null) return;
+      const att: PendingAtt = { upload_id: uploadId, name: file.name, mime: file.type, kind: 'file' };
+      setPending((prev) => prev.filter((a) => a.upload_id !== uploadId));
+      setUploads((prev) => prev.filter((u) => u.uploadId !== uploadId));
+      if (!deliver('', [att])) {
+        setPending((prev) => [...prev, att]);
+      }
+    } finally {
+      setSendingVoice(false);
+      chunksRef.current = [];
+    }
+  };
+
+  const startRecording = async () => {
+    if (!roomId || !slug) {
+      onToast('Open a room before recording.');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      onToast('Voice recording is not supported in this browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/ogg'];
+      const mime =
+        candidates.find((c) => {
+          try {
+            return MediaRecorder.isTypeSupported(c);
+          } catch {
+            return false;
+          }
+        }) || '';
+      const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      recMimeRef.current = mime || rec.mimeType || 'audio/webm';
+      chunksRef.current = [];
+      rec.ondataavailable = (e) => {
+        if (e.data.size > 0) chunksRef.current.push(e.data);
+      };
+      streamRef.current = stream;
+      mediaRef.current = rec;
+      rec.start(200);
+      setRecSeconds(0);
+      setRecording(true);
+      sendTyping('stop');
+      const startedAt = Date.now();
+      window.clearInterval(recTimerRef.current);
+      recTimerRef.current = window.setInterval(() => {
+        const sec = Math.floor((Date.now() - startedAt) / 1000);
+        setRecSeconds(sec);
+        if (sec >= 300) void finishRecording(true);
+      }, 250);
+    } catch {
+      stopStream();
+      onToast('Microphone access was denied. Allow microphone access and try again.');
+    }
   };
 
   const toggleReaction = (m: VM) => {
@@ -637,19 +772,79 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
             e.target.value = '';
           }}
         />
-        <input
-          id="inp"
-          placeholder="Type your message…"
-          aria-label="Message"
-          autoComplete="off"
-          value={input}
-          onChange={(e) => handleInput(e.target.value)}
-        />
-        <button className="send" aria-label="Send message" type="submit">
-          <svg className="ico" viewBox="0 0 24 24">
-            <path d="M21 3L10 14M21 3l-7 18-4-7-7-4z" />
-          </svg>
-        </button>
+        {recording ? (
+          <>
+            <button
+              type="button"
+              className="ib"
+              aria-label="Cancel recording"
+              onClick={() => void finishRecording(false)}
+            >
+              <svg viewBox="0 0 24 24">
+                <path d="M6 6l12 12M18 6L6 18" />
+              </svg>
+            </button>
+            <div
+              style={{
+                flex: 1,
+                height: 48,
+                borderRadius: 24,
+                border: '1px solid var(--ln)',
+                background: 'var(--card)',
+                padding: '0 18px',
+                minWidth: 0,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+              }}
+              aria-live="polite"
+            >
+              <span className="on" style={{ background: '#c4452f', width: 10, height: 10 }} aria-hidden="true" />
+              <span style={{ fontWeight: 600 }}>Recording</span>
+              <span className="tm">{fmtDuration(recSeconds)}</span>
+              <span className="mu" style={{ marginLeft: 'auto' }}>
+                Tap send when you’re done
+              </span>
+            </div>
+            <button
+              className="send"
+              aria-label="Send voice note"
+              type="button"
+              onClick={() => void finishRecording(true)}
+            >
+              <svg className="ico" viewBox="0 0 24 24">
+                <path d="M21 3L10 14M21 3l-7 18-4-7-7-4z" />
+              </svg>
+            </button>
+          </>
+        ) : (
+          <>
+            <input
+              id="inp"
+              placeholder="Type your message…"
+              aria-label="Message"
+              autoComplete="off"
+              value={input}
+              onChange={(e) => handleInput(e.target.value)}
+            />
+            <button
+              type="button"
+              className="ib"
+              aria-label="Record voice note"
+              disabled={sendingVoice}
+              onClick={() => void startRecording()}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 2a3 3 0 013 3v6a3 3 0 01-6 0V5a3 3 0 013-3zM5 11a7 7 0 0014 0M12 18v3" />
+              </svg>
+            </button>
+            <button className="send" aria-label="Send message" type="submit">
+              <svg className="ico" viewBox="0 0 24 24">
+                <path d="M21 3L10 14M21 3l-7 18-4-7-7-4z" />
+              </svg>
+            </button>
+          </>
+        )}
       </form>
     </>
   );

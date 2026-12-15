@@ -29,6 +29,8 @@ export const getDownloadUrl = (id: number) =>
   api.get<DownloadResponse>(`/files/${id}/download`).then((r) => r.data);
 export const getThumbnailUrl = (id: number) =>
   api.get<{ url: string }>(`/files/${id}/thumbnail`).then((r) => r.data);
+export const getAvatarUrl = (id: number) =>
+  api.get<DownloadResponse>(`/files/avatars/${id}`).then((r) => r.data);
 
 // Files under this size skip hashing (and are never dedup targets). Keep in sync
 // with Storage:Limits:MinHashSkipBytes on the server (default 512 KB).

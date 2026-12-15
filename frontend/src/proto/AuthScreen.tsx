@@ -13,7 +13,6 @@ import {
   checkUsername,
 } from '../api/auth';
 import { useAuth } from '../context/AuthContext';
-import { useTheme } from '../theme/ThemeContext';
 import { useCountdown } from '../hooks/useCountdown';
 import { LogoMark, Wordmark } from './Brand';
 
@@ -30,7 +29,6 @@ interface AuthScreenProps {
 export default function AuthScreen({ mode, token }: AuthScreenProps) {
   const navigate = useNavigate();
   const { login, clearSession, logoutError, sessionExpired } = useAuth();
-  const { toggleTheme } = useTheme();
   const formRef = useRef<HTMLFormElement | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const sentRef = useRef<Record<string, number>>({});
@@ -336,13 +334,6 @@ export default function AuthScreen({ mode, token }: AuthScreenProps) {
             <p className="mu" style={{ marginTop: 8 }}>
               You can request up to 4 links a day.
             </p>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => toast('Open the sign-up link from your email — it takes you to the finish page.')}
-            >
-              Open the link (demo)
-            </button>
             <p style={{ marginTop: 14 }}>
               <button type="button" className="lk" onClick={() => void resendSignup()} disabled={wait.seconds > 0}>
                 {wait.seconds > 0 ? `Resend link in ${wait.seconds}s` : 'Resend link'}
@@ -453,15 +444,6 @@ export default function AuthScreen({ mode, token }: AuthScreenProps) {
         </div>
       </section>
       <section className="fw">
-        <button
-          type="button"
-          className="btn g"
-          id="theme2"
-          style={{ position: 'absolute', top: 24, right: 24 }}
-          onClick={toggleTheme}
-        >
-          Switch theme
-        </button>
         <form
           ref={formRef}
           key={view}

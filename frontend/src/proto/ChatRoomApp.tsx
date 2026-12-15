@@ -40,6 +40,7 @@ import {
 } from '../api/calls';
 import { uploadFile } from '../api/files';
 import { LogoMark, Wordmark } from './Brand';
+import { parseUtc } from '../utils/time';
 import Conversation from './Conversation';
 import { LiveCallStage, RingingGrid } from './CallGrid';
 import type {
@@ -56,6 +57,7 @@ import type {
   UserProfileDto,
   UserSearchResultDto,
   UserSettingsDto,
+  UpdateProfileRequest,
 } from '../types';
 
 type Tab = 'rooms' | 'disc' | 'ppl';
@@ -104,6 +106,16 @@ function fmtClock(sec: number): string {
   const m = Math.floor(s / 60);
   const r = s % 60;
   return `${m}:${String(r).padStart(2, '0')}`;
+}
+
+function fmtWhen(ts: string): string {
+  const d = parseUtc(ts);
+  if (!d) return '';
+  const diff = Date.now() - d.getTime();
+  if (diff < 60_000) return 'now';
+  if (diff < 3_600_000) return `${Math.max(1, Math.floor(diff / 60_000))}m`;
+  if (diff < 86_400_000) return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
 function previewText(item: RoomListItemDto): string {
@@ -156,7 +168,7 @@ export default function ChatRoomApp() {
   const navigate = useNavigate();
   const location = useLocation();
   const { user, logout } = useAuth();
-  const { resolvedTheme, toggleTheme, setChoice } = useTheme();
+  const { resolvedTheme, setChoice } = useTheme();
   const { clientId, frames } = useUserRealtime();
   const meUsername = user?.username ?? '';
 
@@ -193,6 +205,11 @@ export default function ChatRoomApp() {
   const [toastText, setToastText] = useState('');
   const [toastOn, setToastOn] = useState(false);
   const [myProfile, setMyProfile] = useState<UserProfileDto | null>(null);
+  const [userSettings, setUserSettings] = useState<UserSettingsDto | null>(null);
+  const [settingsOpenToken, setSettingsOpenToken] = useState(0);
+  const userSettingsRef = useRef<UserSettingsDto | null>(null);
+  userSettingsRef.current = userSettings;
+  const audioCtxRef = useRef<AudioContext | null>(null);
   const [sentRequests, setSentRequests] = useState<Set<string>>(new Set());
 
   const [callStatus, setCallStatus] = useState<CallStatus>('idle');
@@ -380,6 +397,9 @@ export default function ChatRoomApp() {
     getMyProfile()
       .then((res) => setMyProfile(res.data))
       .catch(() => undefined);
+    getSettings()
+      .then((res) => setUserSettings(res.data))
+      .catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -506,6 +526,30 @@ export default function ChatRoomApp() {
     startedAtRef.current = 0;
   }, []);
 
+  const playNotifySound = useCallback(() => {
+    try {
+      if (!audioCtxRef.current) {
+        const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!Ctor) return;
+        audioCtxRef.current = new Ctor();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') void ctx.resume();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = 880;
+      gain.gain.setValueAtTime(0.12, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.25);
+    } catch {
+      // Sound is best-effort.
+    }
+  }, []);
+
   useEffect(() => {
     if (lastProcessedRef.current >= frames.length) {
       lastProcessedRef.current = frames.length;
@@ -522,6 +566,27 @@ export default function ChatRoomApp() {
         setUnreadCount((prev) => prev + 1);
         setBadgePop(true);
         window.setTimeout(() => setBadgePop(false), 400);
+        const s = userSettingsRef.current;
+        if (s) {
+          const mentionsMe = !!meUsername && frame.notification.preview.includes(`@${meUsername}`);
+          const allowed = !s.notify_mentions_only || mentionsMe;
+          if (allowed && s.notify_sounds) playNotifySound();
+          if (
+            allowed &&
+            s.notify_desktop &&
+            document.hidden &&
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted'
+          ) {
+            try {
+              new Notification('ChatRoom', {
+                body: frame.notification.preview || 'New notification',
+              });
+            } catch {
+              // Desktop notifications are best-effort.
+            }
+          }
+        }
       } else if (frame.type === 'presence') {
         setPresence((prev) => ({ ...prev, [frame.username]: frame.is_online }));
         setContacts((prev) =>
@@ -569,7 +634,7 @@ export default function ChatRoomApp() {
         if (activeCallRef.current?.id === frame.call_id) toast('This call ends in 5 minutes');
       }
     });
-  }, [frames, toast, openRoomBySlug, cleanupCall, user?.id]);
+  }, [frames, toast, openRoomBySlug, cleanupCall, user?.id, meUsername, playNotifySound]);
 
   const onReadUpTo = useCallback((slug: string, upToId: number) => {
     void upToId;
@@ -848,7 +913,11 @@ export default function ChatRoomApp() {
     : user?.username ?? '';
   const inCall = callStatus === 'live' || callStatus === 'connecting' || callStatus === 'ringing';
 
+  const handleProfileChange = useCallback((p: UserProfileDto) => setMyProfile(p), []);
+  const handleSettingsLoaded = useCallback((s: UserSettingsDto) => setUserSettings(s), []);
+
   function openSettings() {
+    setSettingsOpenToken((t) => t + 1);
     if (!settingsRef.current?.open) settingsRef.current?.showModal();
   }
 
@@ -874,9 +943,6 @@ export default function ChatRoomApp() {
             <LogoMark />
             <Wordmark />
           </h2>
-          <button type="button" className="ib" id="theme" aria-label="Switch theme" onClick={toggleTheme}>
-            <Icon d="M21 13A9 9 0 1111 3a7 7 0 0010 10z" />
-          </button>
           <button type="button" className="ib" aria-label="Notifications" onClick={() => void openBell()}>
             <Icon d="M18 8a6 6 0 10-12 0c0 7-3 8-3 8h18s-3-1-3-8M10 21a2 2 0 004 0" />
             <span className={`bd${badgePop ? ' pop' : ''}`} hidden={unreadCount === 0} key={unreadCount}>
@@ -897,28 +963,36 @@ export default function ChatRoomApp() {
         {!bellOpen ? null : (
           <div className="dd" role="menu" aria-label="Notifications">
             {requests.length > 0 ? (
-              requests.map((req) => (
-                <div key={`req-${req.id}`}>
-                  <p style={{ padding: 0 }}>
-                    <b>{req.from_username}</b> wants to message you
-                  </p>
-                  {req.first_message ? <p className="mu" style={{ padding: '4px 0 0' }}>“{req.first_message}”</p> : null}
-                  <div className="rq">
-                    <button type="button" className="btn" onClick={() => void acceptRequest(req)}>
-                      Accept
-                    </button>
-                    <button type="button" className="btn g" onClick={() => void declineRequest(req)}>
-                      Decline
-                    </button>
+              <>
+                <p className="nh">Message requests</p>
+                {requests.map((req) => (
+                  <div key={`req-${req.id}`} className="nitem">
+                    <Avatar name={req.from_username} />
+                    <span className="tx">
+                      <b>{req.from_username}</b>
+                      <small>
+                        wants to message you
+                        {req.first_message ? ` — “${req.first_message}”` : ''}
+                      </small>
+                      <div className="rq">
+                        <button type="button" className="btn" onClick={() => void acceptRequest(req)}>
+                          Accept
+                        </button>
+                        <button type="button" className="btn g" onClick={() => void declineRequest(req)}>
+                          Decline
+                        </button>
+                      </div>
+                    </span>
                   </div>
-                </div>
-              ))
+                ))}
+              </>
             ) : null}
             {notifications.length > 0 ? (
               notifications.map((n) => (
                 <button
                   key={`notif-${n.id}`}
                   type="button"
+                  className="nitem"
                   onClick={async () => {
                     try {
                       await markNotificationRead(n.id);
@@ -930,7 +1004,12 @@ export default function ChatRoomApp() {
                     if (n.room_slug) openRoomBySlug(n.room_slug);
                   }}
                 >
-                  {n.preview || n.sender_username}
+                  <Avatar name={n.sender_username} />
+                  <span className="tx">
+                    <b>{n.sender_username}</b>
+                    <small>{n.preview || 'New notification'}</small>
+                  </span>
+                  <span className="mu">{fmtWhen(n.created_at)}</span>
                 </button>
               ))
             ) : requests.length === 0 ? (
@@ -938,8 +1017,7 @@ export default function ChatRoomApp() {
             ) : null}
             <button
               type="button"
-              className="mu"
-              style={{ fontWeight: 600 }}
+              className="mu b"
               onClick={async () => {
                 try {
                   await markNotificationsRead();
@@ -1288,8 +1366,10 @@ export default function ChatRoomApp() {
 
       <SettingsDialog
         dialogRef={settingsRef}
+        openToken={settingsOpenToken}
         myProfile={myProfile}
-        onProfileChange={(p) => setMyProfile(p)}
+        onProfileChange={handleProfileChange}
+        onSettingsLoaded={handleSettingsLoaded}
         selectedRoomId={selectedRoomId ?? rooms[0]?.id ?? null}
         onToast={toast}
         themeChoice={resolvedTheme}
@@ -1476,8 +1556,10 @@ interface SettingsFormState {
 
 function SettingsDialog({
   dialogRef,
+  openToken,
   myProfile,
   onProfileChange,
+  onSettingsLoaded,
   selectedRoomId,
   onToast,
   themeChoice,
@@ -1485,8 +1567,10 @@ function SettingsDialog({
   onLogout,
 }: {
   dialogRef: React.RefObject<HTMLDialogElement>;
+  openToken: number;
   myProfile: UserProfileDto | null;
   onProfileChange: (p: UserProfileDto) => void;
+  onSettingsLoaded: (s: UserSettingsDto) => void;
   selectedRoomId: number | null;
   onToast: (text: string) => void;
   themeChoice: string;
@@ -1510,41 +1594,46 @@ function SettingsDialog({
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
   const [avatarRemoved, setAvatarRemoved] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    const dlg = dialogRef.current;
-    if (!dlg) return;
-    const onOpen = () => {
-      void (async () => {
-        try {
-          const [pRes, sRes] = await Promise.all([getMyProfile(), getSettings()]);
-          onProfileChange(pRes.data);
-          const s: UserSettingsDto = sRes.data;
-          setForm({
-            display_name: pRes.data.display_name ?? '',
-            username: pRes.data.username ?? '',
-            bio: pRes.data.bio ?? '',
-            discoverable: !!s.discoverable,
-            require_message_approval: !!s.require_message_approval,
-            show_online: !!s.show_online,
-            read_receipts: !!s.read_receipts,
-            add_to_groups: s.add_to_groups || 'contacts',
-            notify_sounds: !!s.notify_sounds,
-            notify_desktop: !!s.notify_desktop,
-            notify_mentions_only: !!s.notify_mentions_only,
-          });
-        } catch {
-          // keep defaults
-        }
+    if (openToken === 0) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [pRes, sRes] = await Promise.all([getMyProfile(), getSettings()]);
+        if (cancelled) return;
+        onProfileChange(pRes.data);
+        const s: UserSettingsDto = sRes.data;
+        onSettingsLoaded(s);
+        setForm({
+          display_name: pRes.data.display_name ?? '',
+          username: pRes.data.username ?? '',
+          bio: pRes.data.bio ?? '',
+          discoverable: !!s.discoverable,
+          require_message_approval: !!s.require_message_approval,
+          show_online: !!s.show_online,
+          read_receipts: !!s.read_receipts,
+          add_to_groups: s.add_to_groups || 'contacts',
+          notify_sounds: !!s.notify_sounds,
+          notify_desktop: !!s.notify_desktop,
+          notify_mentions_only: !!s.notify_mentions_only,
+        });
+      } catch {
+        // keep defaults
+      }
+      if (!cancelled) {
         setAvatarFile(null);
         setAvatarPreview(null);
         setAvatarRemoved(false);
-      })();
+        setSaveError('');
+      }
+    })();
+    return () => {
+      cancelled = true;
     };
-    dlg.addEventListener('open', onOpen);
-    return () => dlg.removeEventListener('open', onOpen);
-  }, [dialogRef, onProfileChange]);
+  }, [openToken, onProfileChange, onSettingsLoaded]);
 
   const set = <K extends keyof SettingsFormState>(key: K, value: SettingsFormState[K]) =>
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -1602,10 +1691,12 @@ function SettingsDialog({
 
   const save = async () => {
     setBusy(true);
+    setSaveError('');
     try {
       let avatarFileId: number | undefined;
       if (avatarFile) {
         if (!selectedRoomId) {
+          setSaveError('Join a room before setting a photo.');
           onToast('Join a room before setting a photo.');
           setBusy(false);
           return;
@@ -1620,14 +1711,20 @@ function SettingsDialog({
           // ignore
         }
       }
-      const profileRes = await updateMyProfile({
-        display_name: form.display_name.trim(),
-        username: form.username.trim(),
-        bio: form.bio.trim(),
-        ...(avatarFileId !== undefined ? { avatar_file_id: avatarFileId } : {}),
-      });
+      // Only send fields that actually changed: the backend rejects an empty
+      // display_name, and sending an unchanged username must not trip the
+      // 30-day username-change cooldown.
+      const payload: UpdateProfileRequest = { bio: form.bio.trim() };
+      const dn = form.display_name.trim();
+      if (dn) payload.display_name = dn;
+      const un = form.username.trim();
+      if (un && un.toLowerCase() !== (myProfile?.username ?? '').toLowerCase()) {
+        payload.username = un;
+      }
+      if (avatarFileId !== undefined) payload.avatar_file_id = avatarFileId;
+      const profileRes = await updateMyProfile(payload);
       onProfileChange(profileRes.data);
-      await updateSettings({
+      const settingsRes = await updateSettings({
         discoverable: form.discoverable,
         require_message_approval: form.require_message_approval,
         show_online: form.show_online,
@@ -1636,11 +1733,15 @@ function SettingsDialog({
         notify_sounds: form.notify_sounds,
         notify_desktop: form.notify_desktop,
         notify_mentions_only: form.notify_mentions_only,
+        theme: themeChoice,
       });
+      onSettingsLoaded(settingsRes.data);
       dialogRef.current?.close();
       onToast('Settings saved');
     } catch (err) {
-      onToast(parseApiError(err, 'Could not save settings.').message);
+      const message = parseApiError(err, 'Could not save settings.').message;
+      setSaveError(message);
+      onToast(message);
     } finally {
       setBusy(false);
     }
@@ -1711,12 +1812,26 @@ function SettingsDialog({
         {toggle('require_message_approval', 'Require approval', 'People need your approval before messaging you.')}
         {toggle('show_online', 'Show when online', 'Others can see when you are online.')}
         {toggle('read_receipts', 'Read receipts', 'Let others know when you have read a message.')}
-        <label htmlFor="sAdd">Who can add you to groups</label>
-        <select id="sAdd" value={form.add_to_groups} onChange={(e) => set('add_to_groups', e.target.value)}>
-          <option value="everyone">Everyone</option>
-          <option value="contacts">Contacts</option>
-          <option value="nobody">Nobody</option>
-        </select>
+        <label>Who can add you to groups</label>
+        <div className="seg" role="radiogroup" aria-label="Who can add you to groups">
+          {(
+            [
+              { value: 'everyone', label: 'Everyone' },
+              { value: 'contacts', label: 'Contacts' },
+              { value: 'nobody', label: 'Nobody' },
+            ] as const
+          ).map((opt) => (
+            <label key={opt.value}>
+              <input
+                type="radio"
+                name="sAdd"
+                checked={form.add_to_groups === opt.value}
+                onChange={() => set('add_to_groups', opt.value)}
+              />
+              <span>{opt.label}</span>
+            </label>
+          ))}
+        </div>
       </div>
 
       <div className="sec">
@@ -1740,6 +1855,9 @@ function SettingsDialog({
         </div>
       </div>
 
+      <div className="er" role="alert">
+        {saveError}
+      </div>
       <div className="acts" style={{ justifyContent: 'space-between' }}>
         <button
           type="button"

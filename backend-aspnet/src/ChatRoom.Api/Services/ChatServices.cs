@@ -1994,28 +1994,33 @@ public class ProfileService : IProfileService
                     ["username"] = new[] { "username can only contain letters, numbers, and underscore" }
                 });
 
-            // Check uniqueness (case-insensitive)
-            var normalized = username;
-            if (await _db.Users.AnyAsync(u => u.NormalizedUsername == normalized && u.Id != userId, ct))
-                throw new ApiErrorException(StatusCodes.Status409Conflict, "username_taken");
-
-            // Check 30-day limit
-            if (user.UsernameChangedAt is not null)
+            // Unchanged username: no validation, no cooldown, no re-stamp.
+            // (Clients routinely echo the current username on every save.)
+            if (!string.Equals(username, user.Username, StringComparison.OrdinalIgnoreCase))
             {
-                var daysSinceChange = (DateTime.UtcNow - user.UsernameChangedAt.Value).TotalDays;
-                if (daysSinceChange < 30)
-                {
-                    var daysRemaining = (int)Math.Ceiling(30 - daysSinceChange);
-                    throw new ValidationException(new Dictionary<string, string[]>
-                    {
-                        ["username"] = new[] { $"username can only be changed once every 30 days. Try again in {daysRemaining} day(s)." }
-                    });
-                }
-            }
+                // Check uniqueness (case-insensitive)
+                var normalized = username;
+                if (await _db.Users.AnyAsync(u => u.NormalizedUsername == normalized && u.Id != userId, ct))
+                    throw new ApiErrorException(StatusCodes.Status409Conflict, "username_taken");
 
-            user.Username = username;
-            user.NormalizedUsername = normalized;
-            user.UsernameChangedAt = DateTime.UtcNow;
+                // Check 30-day limit
+                if (user.UsernameChangedAt is not null)
+                {
+                    var daysSinceChange = (DateTime.UtcNow - user.UsernameChangedAt.Value).TotalDays;
+                    if (daysSinceChange < 30)
+                    {
+                        var daysRemaining = (int)Math.Ceiling(30 - daysSinceChange);
+                        throw new ValidationException(new Dictionary<string, string[]>
+                        {
+                            ["username"] = new[] { $"username can only be changed once every 30 days. Try again in {daysRemaining} day(s)." }
+                        });
+                    }
+                }
+
+                user.Username = username;
+                user.NormalizedUsername = normalized;
+                user.UsernameChangedAt = DateTime.UtcNow;
+            }
         }
 
         if (req.Bio is not null)
@@ -2094,7 +2099,7 @@ public class ProfileService : IProfileService
                 _db.StoredFiles.Add(strippedFile);
                 await _db.SaveChangesAsync(ct);
                 user.AvatarFileId = strippedFile.Id;
-                p.AvatarUrl = stripped.StorageKey;
+                p.AvatarUrl = $"/api/files/avatars/{strippedFile.Id}";
             }
             else
             {
@@ -2102,6 +2107,7 @@ public class ProfileService : IProfileService
                 file.RefCount++;
                 file.ZeroSince = null;
                 user.AvatarFileId = fileId;
+                p.AvatarUrl = $"/api/files/avatars/{fileId}";
             }
         }
 
@@ -2138,6 +2144,8 @@ public class ProfileService : IProfileService
         }
 
         user.AvatarFileId = null;
+        var profile = await _db.UserProfiles.FirstOrDefaultAsync(p => p.UserId == userId, ct);
+        if (profile is not null) profile.AvatarUrl = "";
         await _db.SaveChangesAsync(ct);
         return true;
     }
@@ -2149,12 +2157,12 @@ public class ProfileService : IProfileService
         var settings = user.Settings;
         var showOnline = isSelf || (settings?.ShowOnline ?? true);
 
-        // Build avatar URL from file ID
+        // Build avatar URL from file ID. The avatar endpoint returns a
+        // presigned download URL as JSON; the client resolves this path.
         string avatarUrl = p.AvatarUrl;
         if (user.AvatarFileId is not null)
         {
-            // We'll generate a download URL for the avatar file
-            // For now, keep the existing AvatarUrl as fallback
+            avatarUrl = $"/api/files/avatars/{user.AvatarFileId.Value}";
         }
 
         return new UserProfileDto
