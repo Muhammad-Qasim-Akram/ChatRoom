@@ -489,6 +489,9 @@ public class FilesService : IFileService
     }
 
     // Reads the object's first bytes (for magic detection) and its length.
+    // Also reads a tail window: ISO-BMFF/EBML muxers often put the moov /
+    // Tracks metadata at the end, which is where audio-only recordings can
+    // be told apart from videos.
     private async Task<(string Mime, long Length)> ReadHeaderAsync(string key, CancellationToken ct)
     {
         using var obj = await _storage.OpenReadAsync(key, ct);
@@ -499,6 +502,17 @@ public class FilesService : IFileService
             var read = await obj.Stream.ReadAsync(buf.AsMemory(total, buf.Length - total), ct);
             if (read <= 0) break;
             total += read;
+        }
+        if (obj.Length > total)
+        {
+            try
+            {
+                var tailLength = (int)Math.Min(256 * 1024, obj.Length);
+                var tail = await _storage.ReadRangeAsync(key, obj.Length - tailLength, tailLength, ct);
+                return (MagicNumbers.Detect(buf.AsSpan(0, total), tail), obj.Length);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { /* fall through to head-only detection */ }
         }
         return (MagicNumbers.Detect(buf.AsSpan(0, total)), obj.Length);
     }

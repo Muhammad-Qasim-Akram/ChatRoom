@@ -3,6 +3,8 @@
   "version": "1.0.0",
   "private": true,
   "dependencies": {
+    "@ffmpeg/ffmpeg": "^0.12.15",
+    "@ffmpeg/util": "^0.12.2",
     "@livekit/components-react": "2.9.26",
     "axios": "^1.6.0",
     "hash-wasm": "^4.13.0",

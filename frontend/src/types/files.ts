@@ -1,7 +1,7 @@
 // File-sharing boundary types. Match C# Dtos/FilesDtos.cs exactly (snake_case JSON).
 // C# long -> JavaScript number. C# DateTime is not used here.
 
-export type AttachmentKind = "file" | "image";
+export type AttachmentKind = "file" | "image" | "voice";
 
 export interface InitFileRequest {
   name: string;

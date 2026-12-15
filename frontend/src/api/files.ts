@@ -76,6 +76,124 @@ export async function compressImage(file: File): Promise<CompressResult> {
   return { file: out, changed: true, origSize: file.size, finalSize: out.size };
 }
 
+// WASM ffmpeg core (single-thread) is fetched from the CDN at runtime so the
+// app bundle stays small; compression degrades to "keep original" on failure.
+const FFMPEG_CORE_BASE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm';
+const VIDEO_COMPRESS_MAX_BYTES = 300 * 1024 * 1024;
+
+interface FFmpegClient {
+  load: (opts: { coreURL: string; wasmURL: string; workerURL?: string }) => Promise<void>;
+  writeFile: (name: string, data: Uint8Array) => Promise<void>;
+  readFile: (name: string) => Promise<Uint8Array | string>;
+  deleteFile: (name: string) => Promise<void>;
+  exec: (args: string[]) => Promise<number>;
+  on: (event: 'progress', cb: (e: { progress: number }) => void) => void;
+  off: (event: 'progress', cb: (e: { progress: number }) => void) => void;
+}
+
+let ffmpegClientPromise: Promise<FFmpegClient> | null = null;
+
+function loadFFmpeg(): Promise<FFmpegClient> {
+  if (!ffmpegClientPromise) {
+    ffmpegClientPromise = (async () => {
+      const [ffmpegMod, utilMod] = await Promise.all([
+        import('@ffmpeg/ffmpeg'),
+        import('@ffmpeg/util'),
+      ]);
+      const client = new ffmpegMod.FFmpeg() as unknown as FFmpegClient;
+      await client.load({
+        coreURL: await utilMod.toBlobURL(`${FFMPEG_CORE_BASE}/ffmpeg-core.js`, 'text/javascript'),
+        wasmURL: await utilMod.toBlobURL(`${FFMPEG_CORE_BASE}/ffmpeg-core.wasm`, 'application/wasm'),
+        workerURL: await utilMod.toBlobURL(`${FFMPEG_CORE_BASE}/ffmpeg-core.worker.js`, 'text/javascript'),
+      });
+      return client;
+    })();
+    ffmpegClientPromise.catch(() => {
+      ffmpegClientPromise = null;
+    });
+  }
+  return ffmpegClientPromise;
+}
+
+export async function compressVideo(
+  file: File,
+  onProgress?: (progress: number) => void
+): Promise<CompressResult> {
+  if (!file.type || !file.type.startsWith('video/')) return { file, changed: false };
+  if (file.size > VIDEO_COMPRESS_MAX_BYTES) return { file, changed: false };
+
+  const utilMod = await import('@ffmpeg/util');
+  const ffmpeg = await loadFFmpeg();
+  const extMatch = /\.([a-z0-9]{2,5})$/i.exec(file.name);
+  const inName = `input${extMatch ? `.${extMatch[1].toLowerCase()}` : '.mp4'}`;
+  const outName = 'compressed.mp4';
+  const onProg = (e: { progress: number }) => {
+    onProgress?.(Math.min(1, Math.max(0, e.progress)));
+  };
+  ffmpeg.on('progress', onProg);
+  try {
+    await ffmpeg.writeFile(inName, await utilMod.fetchFile(file));
+    const code = await ffmpeg.exec([
+      '-i', inName,
+      '-vf', 'scale=1280:720:force_original_aspect_ratio=decrease',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '28',
+      '-c:a', 'aac', '-b:a', '96k',
+      '-movflags', '+faststart',
+      outName,
+    ]);
+    if (code !== 0) return { file, changed: false };
+    const data = await ffmpeg.readFile(outName);
+    const bytes = data instanceof Uint8Array ? data : new TextEncoder().encode(data);
+    const blob = new Blob([bytes.buffer.slice(0) as ArrayBuffer], { type: 'video/mp4' });
+    if (blob.size === 0 || blob.size >= file.size) return { file, changed: false };
+    const out = new File([blob], file.name.replace(/\.[^.]+$/, '') + '.mp4', { type: 'video/mp4' });
+    return { file: out, changed: true, origSize: file.size, finalSize: out.size };
+  } finally {
+    ffmpeg.off('progress', onProg);
+    await ffmpeg.deleteFile(inName).catch(() => undefined);
+    await ffmpeg.deleteFile(outName).catch(() => undefined);
+  }
+}
+
+export async function fetchDownloadBlob(id: number): Promise<Blob> {
+  const res = await getDownloadUrl(id);
+  const resp = await fetch(res.url);
+  if (!resp.ok) throw new Error(`Download failed (${resp.status})`);
+  return resp.blob();
+}
+
+export function saveBlobAs(blob: Blob, name: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+interface SavePickerHandle {
+  createWritable: () => Promise<{
+    write: (data: Blob) => Promise<void>;
+    close: () => Promise<void>;
+  }>;
+}
+
+// Uses the File System Access save picker when available (Chromium). Returns
+// false when unsupported; rejects with AbortError when the user cancels.
+export async function saveBlobWithPicker(blob: Blob, name: string): Promise<boolean> {
+  const w = window as unknown as {
+    showSaveFilePicker?: (opts?: { suggestedName?: string }) => Promise<SavePickerHandle>;
+  };
+  if (typeof w.showSaveFilePicker !== 'function') return false;
+  const handle = await w.showSaveFilePicker({ suggestedName: name });
+  const writable = await handle.createWritable();
+  await writable.write(blob);
+  await writable.close();
+  return true;
+}
+
 // SHA-256 of a small blob (used for the possession proof ranges).
 async function sha256Hex(blob: Blob): Promise<string> {
   const h = await createSHA256();

@@ -3,7 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import { tokenStore } from '../auth/tokenStore';
 import { refreshAccessToken } from '../auth/session';
 import { deleteMessage, getMessages, getRoom, markRead } from '../api/chat';
-import { compressImage, getDownloadUrl, getThumbnailUrl, uploadFile } from '../api/files';
+import { compressImage, compressVideo, fetchDownloadBlob, getDownloadUrl, getThumbnailUrl, saveBlobAs, saveBlobWithPicker, uploadFile } from '../api/files';
 import { parseUtc } from '../utils/time';
 import type { AttachmentDto, MessageDto } from '../types';
 import { Avatar } from './Avatar';
@@ -27,6 +27,7 @@ interface VM {
 interface UploadVM {
   key: number;
   name: string;
+  mime?: string;
   size: number;
   progress: number;
   note: string;
@@ -43,8 +44,23 @@ function fmtBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-function isCompressibleImage(file: File): boolean {
-  return file.type.startsWith('image/') && file.type !== 'image/gif';
+function canCompressMime(mime: string | undefined): boolean {
+  return (
+    !!mime &&
+    ((mime.startsWith('image/') && mime !== 'image/gif') || mime.startsWith('video/'))
+  );
+}
+
+function choiceNoteFor(file: File): string {
+  const size = fmtBytes(file.size);
+  if (file.type.startsWith('image/')) {
+    return file.type === 'image/gif'
+      ? `GIF · ${size} — send as attachment?`
+      : `Photo · ${size} — compress before sending?`;
+  }
+  if (file.type.startsWith('video/')) return `Video · ${size} — compress before sending?`;
+  if (file.type.startsWith('audio/')) return `Audio · ${size} — send this file?`;
+  return `File · ${size} — send this attachment?`;
 }
 
 interface ConversationProps {
@@ -81,6 +97,37 @@ function toVM(m: MessageDto): VM {
     reactions: (m.reactions ?? []).map((r) => ({ emoji: r.emoji, username: r.username })),
     attachments: (m.attachments ?? []).map((a) => ({ ...a })),
   };
+}
+
+async function downloadAttachment(attachment: VMAttachment): Promise<void> {
+  if (attachment.id <= 0) return;
+  try {
+    saveBlobAs(await fetchDownloadBlob(attachment.id), attachment.name);
+  } catch {
+    try {
+      const res = await getDownloadUrl(attachment.id);
+      window.open(res.url, '_blank', 'noopener');
+    } catch {
+      // Best effort only.
+    }
+  }
+}
+
+async function saveAttachment(attachment: VMAttachment): Promise<void> {
+  if (attachment.id <= 0) return;
+  try {
+    const blob = await fetchDownloadBlob(attachment.id);
+    const saved = await saveBlobWithPicker(blob, attachment.name);
+    if (!saved) saveBlobAs(blob, attachment.name);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') return;
+    try {
+      const res = await getDownloadUrl(attachment.id);
+      window.open(res.url, '_blank', 'noopener');
+    } catch {
+      // Best effort only.
+    }
+  }
 }
 
 function VoiceNote({ attachment }: { attachment: VMAttachment }) {
@@ -278,13 +325,43 @@ function VoiceNote({ attachment }: { attachment: VMAttachment }) {
       <span className="tm">
         {fmtDuration(currentTime)} / {fmtDuration(duration)}
       </span>
+      <span className="attbtns vnbtns">
+        <button
+          type="button"
+          className="attbtn"
+          aria-label="Download voice note"
+          disabled={attachment.id <= 0}
+          onClick={(e) => {
+            e.stopPropagation();
+            void downloadAttachment(attachment);
+          }}
+        >
+          Download
+        </button>
+        <button
+          type="button"
+          className="attbtn"
+          aria-label="Save voice note"
+          disabled={attachment.id <= 0}
+          onClick={(e) => {
+            e.stopPropagation();
+            void saveAttachment(attachment);
+          }}
+        >
+          Save
+        </button>
+      </span>
     </div>
   );
 }
 
 function FileAttachment({ attachment }: { attachment: VMAttachment }) {
   const [thumb, setThumb] = useState<string | null>(null);
-  const isImage = attachment.kind === 'image' || (attachment.mime ?? '').startsWith('image/');
+  const [mediaSrc, setMediaSrc] = useState<string | null>(null);
+  const mime = attachment.mime ?? '';
+  const isImage = attachment.kind === 'image' || mime.startsWith('image/');
+  const isVideo = mime.startsWith('video/');
+  const isAudio = mime.startsWith('audio/');
 
   useEffect(() => {
     if (!isImage || attachment.id <= 0) return;
@@ -298,6 +375,19 @@ function FileAttachment({ attachment }: { attachment: VMAttachment }) {
       cancelled = true;
     };
   }, [attachment.id, isImage]);
+
+  useEffect(() => {
+    if ((!isVideo && !isAudio) || attachment.id <= 0) return;
+    let cancelled = false;
+    getDownloadUrl(attachment.id)
+      .then((res) => {
+        if (!cancelled) setMediaSrc(res.url);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [attachment.id, isVideo, isAudio]);
 
   const open = () => {
     if (attachment.id <= 0) return;
@@ -316,6 +406,23 @@ function FileAttachment({ attachment }: { attachment: VMAttachment }) {
           onClick={open}
         />
       ) : null}
+      {isVideo && mediaSrc ? (
+        <video
+          src={mediaSrc}
+          controls
+          preload="metadata"
+          playsInline
+          onClick={(e) => e.stopPropagation()}
+        />
+      ) : null}
+      {isAudio && mediaSrc ? (
+        <audio
+          src={mediaSrc}
+          controls
+          preload="metadata"
+          onClick={(e) => e.stopPropagation()}
+        />
+      ) : null}
       <button
         type="button"
         className="lk"
@@ -328,6 +435,30 @@ function FileAttachment({ attachment }: { attachment: VMAttachment }) {
         {attachment.name}
         {attachment.size ? ` · ${Math.max(1, Math.round(attachment.size / 1024))} KB` : ''}
       </button>
+      <span className="attbtns">
+        <button
+          type="button"
+          className="attbtn"
+          disabled={attachment.id <= 0}
+          onClick={(e) => {
+            e.stopPropagation();
+            void downloadAttachment(attachment);
+          }}
+        >
+          Download
+        </button>
+        <button
+          type="button"
+          className="attbtn"
+          disabled={attachment.id <= 0}
+          onClick={(e) => {
+            e.stopPropagation();
+            void saveAttachment(attachment);
+          }}
+        >
+          Save
+        </button>
+      </span>
     </div>
   );
 }
@@ -342,6 +473,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   const [recording, setRecording] = useState(false);
   const [recSeconds, setRecSeconds] = useState(0);
   const [sendingVoice, setSendingVoice] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const [typingUsers, setTypingUsers] = useState<string[]>([]);
   const [ctx, setCtx] = useState<{ x: number; y: number; id: number } | null>(null);
   const [openBarId, setOpenBarId] = useState<number | null>(null);
@@ -656,14 +788,14 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       setUploads((prev) =>
         prev.map((u) =>
           u.key === key
-            ? { ...u, name: file.name, size: file.size, progress: 0, note: 'Hashing file…', failed: false, awaitingChoice: false }
+            ? { ...u, name: file.name, mime: file.type, size: file.size, progress: 0, note: 'Hashing file…', failed: false, awaitingChoice: false }
             : u
         )
       );
     } else {
       setUploads((prev) => [
         ...prev,
-        { key, name: file.name, size: file.size, progress: 0, note: 'Hashing file…', done: false, failed: false },
+        { key, name: file.name, mime: file.type, size: file.size, progress: 0, note: 'Hashing file…', done: false, failed: false },
       ]);
     }
     try {
@@ -719,7 +851,15 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       prev.map((u) => (u.key === key ? { ...u, awaitingChoice: false, note: 'Compressing…' } : u))
     );
     try {
-      const res = await compressImage(file);
+      const res = file.type.startsWith('video/')
+        ? await compressVideo(file, (p) =>
+            setUploads((prev) =>
+              prev.map((u) =>
+                u.key === key ? { ...u, progress: p, note: `Compressing video… ${Math.round(p * 100)}%` } : u
+              )
+            )
+          )
+        : await compressImage(file);
       choiceFilesRef.current.delete(key);
       const out = res.changed ? res.file : file;
       await startUpload(out, {
@@ -752,25 +892,22 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       return;
     }
     files.forEach((f) => {
-      if (isCompressibleImage(f)) {
-        const key = ++uploadKeyRef.current;
-        choiceFilesRef.current.set(key, f);
-        setUploads((prev) => [
-          ...prev,
-          {
-            key,
-            name: f.name,
-            size: f.size,
-            progress: 0,
-            note: `Photo · ${fmtBytes(f.size)} — compress before sending?`,
-            done: false,
-            failed: false,
-            awaitingChoice: true,
-          },
-        ]);
-      } else {
-        void startUpload(f);
-      }
+      const key = ++uploadKeyRef.current;
+      choiceFilesRef.current.set(key, f);
+      setUploads((prev) => [
+        ...prev,
+        {
+          key,
+          name: f.name,
+          mime: f.type,
+          size: f.size,
+          progress: 0,
+          note: choiceNoteFor(f),
+          done: false,
+          failed: false,
+          awaitingChoice: true,
+        },
+      ]);
     });
   };
 
@@ -1101,8 +1238,8 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
 
   const renderMessage = (m: VM) => {
     const mine = m.sender_username === meUsername;
-    const audioAtts = m.attachments.filter((a) => (a.mime ?? '').startsWith('audio/'));
-    const otherAtts = m.attachments.filter((a) => !(a.mime ?? '').startsWith('audio/'));
+    const voiceAtts = m.attachments.filter((a) => a.kind === 'voice');
+    const otherAtts = m.attachments.filter((a) => a.kind !== 'voice');
     const time = fmtTime(m.timestamp);
     const label = mine ? (m.pending ? 'Sending…' : `Sent · ${time}`) : `${m.sender_username} · ${time}`;
     const groups: { emoji: string; users: string[] }[] = [];
@@ -1209,7 +1346,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
             ))}
           </div>
         ) : null}
-        {audioAtts.map((a) => (
+        {voiceAtts.map((a) => (
           <React.Fragment key={a.id}>
             <VoiceNote attachment={a} />
           </React.Fragment>
@@ -1308,11 +1445,26 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           )}
         </div>
       ) : null}
+      {dragOver ? <div className="dropzone">Drop files to attach — choose Compress or Send original</div> : null}
       <div
         className={`msgs${selectionMode ? ' selmode' : ''}`}
         id="msgs"
         aria-live="polite"
         ref={msgsRef}
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('Files')) {
+            e.preventDefault();
+            setDragOver(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragOver(false);
+          if (e.dataTransfer.files.length > 0) onFiles(e.dataTransfer.files);
+        }}
         onScroll={() => {
           setCtx(null);
           setMenuConfirm(false);
@@ -1355,14 +1507,16 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                   </div>
                   {u.awaitingChoice ? (
                     <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        className="btn"
-                        style={{ padding: '8px 14px' }}
-                        onClick={() => void chooseCompress(u.key)}
-                      >
-                        Compress
-                      </button>
+                      {canCompressMime(u.mime) ? (
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ padding: '8px 14px' }}
+                          onClick={() => void chooseCompress(u.key)}
+                        >
+                          Compress
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         className="btn g"
@@ -1399,6 +1553,13 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       <form
         className="comp"
         id="form"
+        onPaste={(e) => {
+          const files = e.clipboardData?.files;
+          if (files && files.length > 0) {
+            e.preventDefault();
+            onFiles(files);
+          }
+        }}
         onSubmit={(e) => {
           e.preventDefault();
           void sendMessage();
