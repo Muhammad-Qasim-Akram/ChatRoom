@@ -1224,8 +1224,17 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   const growTextarea = (el: HTMLTextAreaElement | null) => {
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
-    el.style.overflowY = el.scrollHeight > 132 ? 'auto' : 'hidden';
+    const cs = window.getComputedStyle(el);
+    const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.45;
+    const extra =
+      parseFloat(cs.paddingTop) +
+      parseFloat(cs.paddingBottom) +
+      parseFloat(cs.borderTopWidth) +
+      parseFloat(cs.borderBottomWidth);
+    const lines = Math.max(1, Math.round((el.scrollHeight - extra) / lh));
+    const contentH = lines * lh + extra;
+    el.style.height = `${Math.min(Math.max(44, contentH), 132)}px`;
+    el.style.overflowY = contentH > 132 ? 'auto' : 'hidden';
   };
 
   useEffect(() => {

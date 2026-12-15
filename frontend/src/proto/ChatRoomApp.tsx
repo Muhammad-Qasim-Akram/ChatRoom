@@ -1813,7 +1813,7 @@ export default function ChatRoomApp() {
           aria-current={rightOpen ? true : undefined}
           onClick={() => setRightOpen(true)}
         >
-          Call
+          Members
         </button>
       </nav>
 

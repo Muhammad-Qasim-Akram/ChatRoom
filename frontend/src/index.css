@@ -200,10 +200,11 @@ h1,h2,h3,.d{font-family:'Bricolage Grotesque',Figtree,sans-serif}
 .compbox{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;background:var(--card);border:1px solid var(--ln);border-radius:26px;padding:4px 10px;transition:border-color .2s,box-shadow .2s}
 .compbox:focus-within{border-color:var(--acc);box-shadow:0 0 0 3px color-mix(in srgb,var(--acc) 22%,transparent)}
 .comprow{display:flex;align-items:flex-end;gap:8px}
-.comp textarea{flex:1;min-width:0;border:0;background:transparent;resize:none;padding:9px 2px 9px 6px;min-height:40px;font-size:15px;max-height:132px;line-height:1.45;overflow:hidden}
+.comp textarea{flex:1;min-width:0;border:0;background:transparent;resize:none;padding:11px 2px 11px 6px;min-height:44px;height:44px;font-size:15px;max-height:132px;line-height:1.45;overflow:hidden}
 .comp textarea:focus{outline:none}
-.comprow .ib{flex:none;margin-bottom:4px}
-.comp>#att{margin-bottom:4px}
+.comp .ib{width:44px;height:44px;flex:none}
+.comprow .ib{margin-bottom:0}
+.comp>#att{margin-bottom:5px}
 .compatts{display:flex;flex-direction:column;gap:8px}
 .compatt{display:flex;gap:10px;align-items:center;background:var(--hov);border-radius:18px;padding:8px 10px;animation:compin .32s cubic-bezier(.2,.9,.3,1.3)}
 @keyframes compin{from{opacity:0;transform:translateY(8px) scale(.96)}}
@@ -227,15 +228,15 @@ h1,h2,h3,.d{font-family:'Bricolage Grotesque',Figtree,sans-serif}
 .recwv i{flex:1 0 0;min-width:0;height:var(--h);border-radius:2px;background:var(--acc);opacity:.85;transform-origin:center}
 .recdot{width:10px;height:10px;border-radius:50%;background:#c4452f;flex:none;animation:blink 1.2s infinite}
 .rectime{font-weight:600;font-variant-numeric:tabular-nums;flex:none}
-.send{width:48px;height:48px;border-radius:50%;background:var(--acc);color:var(--oa);display:grid;place-items:center;transition:transform .2s,background .2s}
+.send{width:44px;height:44px;border-radius:50%;background:var(--acc);color:var(--oa);display:grid;place-items:center;transition:transform .2s,background .2s}
 .send:hover{background:var(--accd)}.send:active{transform:scale(.88) rotate(-12deg)}
 .send:disabled{background:color-mix(in srgb,var(--mu) 28%,var(--card));color:var(--mu);cursor:default}
 .send:disabled:hover{background:color-mix(in srgb,var(--mu) 28%,var(--card))}
 .send:disabled:active{transform:none}
 .emojibtn-wrap{position:relative;flex:none}
-.emojibtn-wrap .ib{margin-bottom:4px}
+.emojibtn-wrap .ib{margin-bottom:0}
 .emojipop{position:absolute;left:0;bottom:calc(100% + 10px);z-index:50;filter:drop-shadow(0 16px 40px rgba(0,0,0,.35))}
-emoji-picker{width:min(340px,calc(100vw - 20px));height:min(420px,58vh);display:block;background:var(--card);color:var(--tx);border:1px solid var(--ln);border-radius:18px;--background:var(--card);--border-color:var(--ln);--input-background:var(--pane);--input-border-color:var(--ln);--button-hover-background:var(--hov);--indicator-color:var(--acc);--outline-color:var(--acc);--button-size:2.5rem;--border-radius:18px;--input-border-radius:12px;--category-font-size:.8rem}
+emoji-picker{width:min(340px,calc(100vw - 48px));height:min(420px,58vh);display:block;background:var(--card);color:var(--tx);border:1px solid var(--ln);border-radius:18px;--background:var(--card);--border-color:var(--ln);--input-background:var(--pane);--input-border-color:var(--ln);--button-hover-background:var(--hov);--indicator-color:var(--acc);--outline-color:var(--acc);--button-size:2.5rem;--border-radius:18px;--input-border-radius:12px;--category-font-size:.8rem}
 dialog textarea{font-family:Figtree,system-ui,'Noto Color Emoji','Apple Color Emoji','Segoe UI Emoji',sans-serif}
 /* right */
 .plist{padding:8px;overflow:auto;flex:1}
@@ -270,8 +271,8 @@ dialog textarea{width:100%;min-height:86px;border-radius:14px;border:1px solid v
 .res button{display:flex;gap:10px;align-items:center;width:100%;padding:8px;border-radius:12px}.res button:hover{background:var(--hov)}
 
 .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}
-.toast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,20px);background:var(--hd);color:var(--hdt);padding:11px 18px;border-radius:22px;opacity:0;transition:.3s;z-index:30;pointer-events:none}
-.toast.s{opacity:1;transform:translate(-50%,0)}
+.toast{position:fixed;left:16px;right:16px;margin:0 auto;width:fit-content;max-width:calc(100vw - 32px);text-align:center;bottom:28px;transform:translateY(20px);background:var(--hd);color:var(--hdt);padding:11px 18px;border-radius:22px;opacity:0;transition:.3s;z-index:30;pointer-events:none}
+.toast.s{opacity:1;transform:translateY(0)}
 .narrow{display:none}
 @media (max-width:1180px){.app{grid-template-columns:290px minmax(0,1fr)}#right{position:fixed;top:0;bottom:0;right:0;width:min(360px,100vw);border-radius:0;border-left:1px solid var(--ln);z-index:10;transform:translateX(120%);transition:transform .4s cubic-bezier(.2,.9,.3,1)}#right.o{transform:none}.narrow.r{display:grid}}
 @media (max-width:760px){.app{grid-template-columns:1fr;padding:0}#left{position:fixed;inset:0;z-index:11;transform:translateX(-120%);transition:transform .4s cubic-bezier(.2,.9,.3,1)}#left.o{transform:none}.narrow.l{display:grid}.msgs{padding:14px}}
@@ -432,7 +433,9 @@ dialog.pcard{width:min(370px,92vw)}
  .mstack .av{margin-left:-9px;border:2px solid var(--hd)}
  .toast{bottom:96px}
  .msgs{padding-bottom:18px}
- .comp input,.comp textarea{font-size:16px}
+ .comp input,.comp textarea,.srch input,dialog input,dialog textarea,dialog select{font-size:16px}
+ .comp textarea{padding:10px 2px 10px 6px}
+ .comp textarea::placeholder{color:transparent}
  .ctls{flex-wrap:wrap;justify-content:center;max-width:100%}
  .rechint{display:none}
  .sub{gap:8px}

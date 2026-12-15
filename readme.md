@@ -1,225 +1,571 @@
-<div align="center">
+# ChatRoom
 
-# 💬 ChatRoom
+### Real-time messaging, rooms, calls and files — built from the socket up.
 
-### Real-time messaging, built from the socket up.
+ChatRoom is a full-stack real-time chat application. Accounts sign up with
+email verification, then join public rooms, private rooms and direct
+conversations; messages, reactions, read receipts, presence and calls arrive
+live over WebSockets with no page reloads. The frontend is a React +
+TypeScript single-page app; the backend is ASP.NET Core (.NET 10) with
+EF Core over PostgreSQL, S3-compatible file storage, and LiveKit for calls.
 
-[![Live Demo](https://img.shields.io/badge/demo-live-success?style=for-the-badge&logo=vercel)](https://chat-room-two-pi.vercel.app/)
-[![Django](https://img.shields.io/badge/Django-4.2-092E20?style=for-the-badge&logo=django&logoColor=white)](#)
-[![React](https://img.shields.io/badge/React-18-61DAFB?style=for-the-badge&logo=react&logoColor=black)](#)
-[![WebSockets](https://img.shields.io/badge/WebSockets-Channels-FF4154?style=for-the-badge&logo=websocket&logoColor=white)](#)
-
-</div>
-
----
-
-## ✨ What is this?
-
-ChatRoom is a full-stack messaging app where conversations actually feel *live*. Register, jump into a room, and watch messages, reactions, and notifications land on every screen instantly — no refresh, no delay.
-
-Under the hood, it's a Django + Channels backend talking over WebSockets to a React frontend, with Redis handling the real-time fan-out and PostgreSQL keeping everything persistent.
-
-<div align="center">
-
-**[🚀 Try it live](https://chat-room-two-pi.vercel.app/)** — just sign up and start chatting.
-
-</div>
+> History: the project originally ran on Django + Channels. The backend has
+> been migrated to ASP.NET Core while keeping the existing PostgreSQL schema
+> (snake_case tables/JSON), so older data remains valid. Older planning
+> documents (`MIGRATION_PLAN.md`, `REDESIGN_PLAN.md`, …) are kept in the repo
+> root for reference.
 
 ---
 
-## 🧩 Core Features
+## Table of contents
 
-<div align="center">
-
-| | |
-|:---:|:---|
-| 🔐 | **JWT Authentication** — secure login with access + refresh token rotation |
-| ⚡ | **Real-Time Messaging** — WebSocket-powered chat with zero page reloads |
-| 😄 | **Emoji Reactions** — react live, toggle on/off, see it ripple instantly |
-| 🔔 | **Smart Notifications** — unread counts and alerts for every new message |
-| 🏠 | **Multiple Chat Rooms** — create, join, and switch between rooms freely |
-| 📜 | **Message History** — paginated history loads as you scroll back |
-
-</div>
-
----
-
-## 🛠️ Tech Stack
-
-<div align="center">
-
-### Backend
-![Django](https://img.shields.io/badge/Django-4.2-092E20?style=flat-square&logo=django&logoColor=white)
-![DRF](https://img.shields.io/badge/Django%20REST%20Framework-A30000?style=flat-square&logo=django&logoColor=white)
-![Channels](https://img.shields.io/badge/Django%20Channels-async-44B78B?style=flat-square)
-![Daphne](https://img.shields.io/badge/Daphne-ASGI-blue?style=flat-square)
-
-### Database & Messaging
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-336791?style=flat-square&logo=postgresql&logoColor=white)
-![Redis](https://img.shields.io/badge/Redis-pub%2Fsub-DC382D?style=flat-square&logo=redis&logoColor=white)
-![JWT](https://img.shields.io/badge/SimpleJWT-auth-black?style=flat-square&logo=jsonwebtokens)
-
-### Frontend
-![React](https://img.shields.io/badge/React.js-18-61DAFB?style=flat-square&logo=react&logoColor=black)
-![Axios](https://img.shields.io/badge/Axios-HTTP-5A29E4?style=flat-square&logo=axios&logoColor=white)
-
-### Hosting
-![Vercel](https://img.shields.io/badge/Frontend-Vercel-black?style=flat-square&logo=vercel&logoColor=white)
-![Railway](https://img.shields.io/badge/Backend-Railway-0B0D0E?style=flat-square&logo=railway&logoColor=white)
-
-</div>
+1. [Features](#features)
+2. [Tech stack](#tech-stack)
+3. [Architecture](#architecture)
+4. [Repository layout](#repository-layout)
+5. [Prerequisites](#prerequisites)
+6. [Configuration](#configuration)
+7. [Run locally](#run-locally)
+8. [API reference](#api-reference)
+9. [WebSocket protocol](#websocket-protocol)
+10. [Database](#database)
+11. [Security model](#security-model)
+12. [Calls, files and usage limits](#calls-files-and-usage-limits)
+13. [Testing and verification](#testing-and-verification)
+14. [Scripts quick reference](#scripts-quick-reference)
+15. [Troubleshooting](#troubleshooting)
 
 ---
 
-## 🏗️ How It's Built
+## Features
 
-<div align="center">
+### Accounts and security
+
+- Email-based signup flow (`signup/start` → emailed link token → validate →
+  complete) with username/email uniqueness checks and a live
+  username-availability endpoint.
+- Email verification is required before login (`403 email_not_verified`).
+- Password reset via emailed link (30-minute, single-purpose hashed tokens),
+  password change, and self-service session management (list sessions,
+  revoke one session, logout, logout-all).
+- JWT access tokens (15 minutes by default) with rotating refresh tokens
+  (7 days by default), refresh-reuse detection, and a server-side token
+  version so password changes invalidate outstanding tokens.
+- Per-endpoint rate limiting (login, signup, password reset, room joins,
+  reactions, message bursts, …). See
+  `backend-aspnet/docs/verification/api-contract.md`.
+
+### Chat
+
+- Real-time messages over authenticated WebSockets, with REST history
+  pagination when scrolling back.
+- Sender-only message deletion (idempotent, ref-counted for shared files),
+  broadcast live to the room.
+- Emoji reactions (`👍 ❤️ 😂 😮 😢 🔥`), toggled live; sensible limits are
+  enforced server-side.
+- Read receipts: a `Seen` indicator (no ticks) appears on your latest own
+  message once another member who has receipts enabled has read it, and only
+  if your own receipt setting allows it.
+- Message grouping by sender + day separators (`Today`, `Yesterday`, date),
+  long-press selection mode with reaction/copy actions, and an emoji-only
+  large-text bubble style.
+- Grapheme-cluster-aware length limits (emoji like `👨‍👩‍👧‍👦` count as one):
+  messages 4000, first DM request 300, report details 500 by default.
+- Self-hosted emoji picker (no third-party CDN at runtime) and self-hosted
+  Noto Color Emoji subsets for consistent rendering across platforms.
+
+### Rooms and discovery
+
+- Public and private rooms with create/edit/delete, join/leave, member list
+  with roles (owner/admin/member), mute, and a per-room member cap
+  (500 by default).
+- Room discovery deck: swipe-style browsing of public rooms with preview,
+  join/leave and search-users to start direct conversations.
+- Direct messages go through **message requests**: a first message to someone
+  you have no shared room with creates a request (capped per day, with
+  decline cooldowns and expiry) that the other user accepts or declines.
+- Online presence per room, unread counts, and a notifications feed with
+  read/clear actions.
+
+### Calls (LiveKit)
+
+- 1:1 and group voice/video calls in direct and private rooms with ringing,
+  answer/decline, mute, camera toggle, screen share, and end-for-all.
+- Calls are disabled in public rooms (`403`).
+- Monthly usage caps (per-user and global participant-minutes, configurable
+  in backend options) protect provider quotas; new calls are blocked once a
+  cap is reached.
+- Microphone/camera require `localhost` or HTTPS.
+
+### Files and media
+
+- Attachments with image/video previews, download and save-as actions.
+- Client-side optional compression before upload (images via canvas, video
+  via ffmpeg.wasm loaded on demand; the original is kept if compression
+  fails or does not shrink the file).
+- Resumable multipart uploads for large files (≥512 KB): SHA-256 hashed in a
+  Web Worker, 8 MB parts uploaded in parallel straight to S3-compatible
+  storage with per-part retries, then completed server-side. Sessions expire
+  after 24 hours and are cleaned up by a background service.
+- Server-side content sniffing (magic bytes, head + tail) so stored files get
+  correct MIME types — including distinguishing WebM video from audio and
+  MP4-family brands — and deduplication by hash with MIME healing.
+- Avatars are served through short-lived presigned URLs (5-minute TTL,
+  cached client-side).
+
+### Voice notes
+
+- In-app recording with a live waveform, timer and cancel/send controls.
+- Playback with waveform seek (±5 s, Home/End, Space), 1×/1.5×/2× speed,
+  elapsed/remaining time, and server-recorded waveform metadata when
+  available. Max duration 5 minutes.
+- Streaming download with progress ring for large voice notes.
+
+### Privacy, moderation and settings
+
+- Block/unblock users (person-targeted) and report users
+  (`spam | harassment | impersonation | other`, details ≤500 graphemes).
+- Settings: profile (display name, bio, avatar), theme (system/light/dark),
+  read receipts on/off, auto-download media on/off (synced to the backend,
+  default on), sound/notification preferences, and account security
+  (password change, active sessions).
+
+### Interface
+
+- Desktop three-pane layout (rooms list / conversation / members) with a
+  collapsible room rail and collapsible members pane.
+- Mobile layout with bottom navigation (Rooms, Discover, Chat, Members),
+  swipeable discovery deck, safe-area insets and 16 px inputs (no iOS focus
+  zoom).
+- Light/dark themes driven by CSS variables with WCAG-AA text contrast;
+  exact chat bubble colour tokens for incoming/outgoing bubbles.
+
+---
+
+## Tech stack
+
+| Area | Technology |
+|---|---|
+| Frontend | React 18, TypeScript 5.9, react-router-dom 6, Axios |
+| Frontend media | `@ffmpeg/ffmpeg` + `@ffmpeg/util` (on-demand video compression), `hash-wasm` (upload hashing), `emoji-picker-element` (self-hosted data) |
+| Calls | LiveKit (`livekit-client`, `@livekit/components-react`) |
+| Backend | ASP.NET Core on .NET 10, EF Core, Swagger/OpenAPI (Development only) |
+| Database | PostgreSQL (database `chatapp_db`), snake_case schema/JSON |
+| Realtime | ASP.NET Core WebSockets (`/ws/chat/{slug}`, `/ws/user`) |
+| File storage | S3-compatible object storage (Backblaze B2 / Cloudflare R2 / MinIO locally) |
+| Email | SMTP (Brevo relay) when configured; console fallback for local dev |
+| Local services | Docker Compose provides MinIO only; PostgreSQL runs on the host |
+
+Default local ports: frontend `http://localhost:3000`, backend
+`http://localhost:5086`, LiveKit dev server `http://127.0.0.1:7880`,
+MinIO API `9000` / console `9001`.
+
+---
+
+## Architecture
 
 ```
-React (Vercel)  ⇄  REST API + WebSocket  ⇄  Django + Channels (Railway)
-                                                      │
-                                          ┌───────────┴───────────┐
-                                          │                       │
-                                     PostgreSQL                 Redis
-                                  (rooms, messages)        (live broadcast)
+Browser (React SPA, :3000)
+   │  REST (Axios, JWT)              WebSocket (per-room + per-user)
+   ▼                                 ▼
+ASP.NET Core API (:5086)
+   ├─ Auth ─────── JWT rotation, token version, email link tokens
+   ├─ Chat ─────── rooms, messages, reactions, presence, read pointers
+   ├─ Requests ─── blocks, reports, DM requests, notifications
+   ├─ Files ────── multipart/resumable uploads, presigned URLs, dedup
+   ├─ Calls ────── LiveKit tokens + webhooks, usage caps
+   └─ Realtime ─── WebSocket fan-out, ping/pong, auth_expiring refresh
+        │
+        ├─ PostgreSQL        (users, rooms, messages, settings, …)
+        ├─ S3-compatible     (file blobs, avatars)
+        └─ LiveKit server    (media transport for calls)
 ```
 
-</div>
+Request pipeline (in order): forwarded headers → exception handling →
+Swagger (Development) → CORS → rate limiter → WebSockets → authentication →
+token-version check → authorization → controllers. EF Core migrations are
+applied automatically at startup outside the `Testing` environment.
 
-**The flow when you hit send:**
-
-1. Your message travels over an authenticated WebSocket connection
-2. Django Channels saves it to PostgreSQL and creates notifications for everyone else in the room
-3. Redis broadcasts it to every active connection in that room
-4. Everyone sees it appear — instantly
+**Sending a message:** the client sends a frame over the room WebSocket; the
+server validates (membership, grapheme length, burst/minute limits),
+persists the message and any notifications, then broadcasts the canonical
+message DTO to the room. Clients also load history over REST
+(`GET /api/chat/rooms/{slug}/messages`) and reconcile by message id.
 
 ---
 
-## 📂 Project Structure
+## Repository layout
 
 ```
 ChatRoom/
-├── backend/                # Django + Channels + DRF
-│   ├── config/             # settings, urls, ASGI entry point
-│   ├── users/               # registration, auth, profiles
-│   └── chat/                # models, consumers, REST + WebSocket logic
-│
-└── frontend/                # React SPA
-    └── src/
-        ├── api/             # axios calls (auth, chat)
-        ├── context/         # global auth state
-        └── pages/           # Login, Rooms, Chat
+├── readme.md                  # this file
+├── docker-compose.yml         # local MinIO (S3-compatible storage)
+├── frontend/                  # React + TypeScript SPA (Create React App)
+│   ├── public/                # index.html, self-hosted emoji data + fonts
+│   └── src/
+│       ├── api/               # REST clients (auth, chat, files, calls)
+│       ├── auth/              # token store + session/refresh helpers
+│       ├── context/           # user realtime (WebSocket) context
+│       ├── proto/             # main UI: ChatRoomApp, Conversation,
+│       │                      #        AuthScreen, Settings, CallGrid, Avatar
+│       ├── types/             # shared DTO / view-model types
+│       └── utils/             # emoji grapheme utilities, …
+├── backend-aspnet/
+│   ├── src/ChatRoom.Api/      # ASP.NET Core API (controllers, services,
+│   │                          #   realtime, storage, data/EF Core, migrations)
+│   ├── tests/ChatRoom.Tests/  # backend tests
+│   └── docs/verification/     # API contract verification notes
+├── *.md                       # historical migration/design plan documents
+└── .kilo/                     # Kilo agent/command configuration
 ```
 
 ---
 
-## 🧠 Database Models
+## Prerequisites
 
-<div align="center">
-
-| Model | Purpose |
-|:---|:---|
-| `UserProfile` | Extends Django's User with bio, avatar, online status |
-| `Room` | A chat room — name, slug, members |
-| `Message` | A message sent in a room |
-| `MessageReaction` | An emoji reaction on a message |
-| `Notification` | Alerts for new activity in a room |
-
-</div>
+- .NET 10 SDK
+- Node.js 18+ (LTS) and npm
+- PostgreSQL (local instance; database `chatapp_db`)
+- Docker (optional, for local MinIO file storage)
+- A LiveKit server for calls (local dev server or LiveKit Cloud)
+- Optional: an SMTP account (e.g. Brevo) for real email; without it, emails
+  are logged to the backend console in local development
 
 ---
 
-## 🚀 Getting Started Locally
+## Configuration
 
-### Prerequisites
-- Python 3.10+
-- Node.js 18+ (LTS)
-- PostgreSQL
-- [Memurai](https://www.memurai.com) (Redis for Windows)
+### Backend secrets (never commit these)
 
-### Backend
+Provide secrets through .NET user-secrets locally, or environment variables
+(`Section__Key`) in deployed environments:
 
-```bash
-cd backend
-"C:\Program Files\Python313\python.exe" -m venv venv
-venv\Scripts\activate
-venv\Scripts\pip.exe install setuptools
-venv\Scripts\pip.exe install -r requirements.txt
+| Key | Purpose |
+|---|---|
+| `ConnectionStrings:Default` | PostgreSQL connection string |
+| `Jwt:SigningKey` | JWT signing secret |
+| `Storage:ServiceUrl` (or `Storage:Endpoint`), `Storage:AccessKey`, `Storage:SecretKey` | S3-compatible storage (B2/R2/MinIO). Startup fails with a clear message if storage is required but unconfigured; see `docker-compose.yml` |
+| `LiveKit:Url`, `LiveKit:ApiKey`, `LiveKit:ApiSecret` | Call media server + credentials |
+| `Email:Host`, `Email:User`, `Email:Password`, `Email:From` | SMTP (Brevo: `smtp-relay.brevo.com:587` with SSL). All four must be set together — a partial set fails startup naming the missing keys; none set = console fallback |
 
-copy .env.example .env
-# fill in your DB credentials + a secret key
+Local user-secrets example (values are yours to fill in):
 
-venv\Scripts\python.exe manage.py migrate
-venv\Scripts\python.exe manage.py createsuperuser
-venv\Scripts\python.exe -m daphne -p 8000 config.asgi:application
+```powershell
+dotnet user-secrets init --project backend-aspnet/src/ChatRoom.Api/ChatRoom.Api.csproj
+dotnet user-secrets set "ConnectionStrings:Default" "Host=localhost;Port=5432;Database=chatapp_db;Username=...;Password=..." --project backend-aspnet/src/ChatRoom.Api/ChatRoom.Api.csproj
+dotnet user-secrets set "Jwt:SigningKey" "<long random secret>" --project backend-aspnet/src/ChatRoom.Api/ChatRoom.Api.csproj
+dotnet user-secrets set "Storage:ServiceUrl" "http://127.0.0.1:9000" --project backend-aspnet/src/ChatRoom.Api/ChatRoom.Api.csproj
+dotnet user-secrets set "Storage:AccessKey" "..." --project backend-aspnet/src/ChatRoom.Api/ChatRoom.Api.csproj
+dotnet user-secrets set "Storage:SecretKey" "..." --project backend-aspnet/src/ChatRoom.Api/ChatRoom.Api.csproj
+dotnet user-secrets set "LiveKit:Url" "http://127.0.0.1:7880" --project backend-aspnet/src/ChatRoom.Api/ChatRoom.Api.csproj
+dotnet user-secrets set "LiveKit:ApiKey" "..." --project backend-aspnet/src/ChatRoom.Api/ChatRoom.Api.csproj
+dotnet user-secrets set "LiveKit:ApiSecret" "..." --project backend-aspnet/src/ChatRoom.Api/ChatRoom.Api.csproj
 ```
 
-### Frontend
+### Backend non-secret defaults (`appsettings.json`)
 
-```bash
+| Setting | Default |
+|---|---|
+| `Jwt:AccessMinutes` / `Jwt:RefreshDays` | 15 / 7 |
+| `Messages:MaxLength` | 4000 grapheme clusters |
+| `Messages:BurstPermitLimit` / `MinutePermitLimit` | 20 per 10 s / 120 per minute |
+| `Reactions:Allowed` | `👍 ❤️ 😂 😮 😢 🔥` |
+| `Rooms:MaxMembersPerRoom` | 500 |
+| `Requests:MaxPerDay` / `DeclineCooldownDays` / `ExpiryDays` / `FirstMessageMaxLength` | 20 / 7 / 30 / 300 |
+| `Reports:MaxPerDay` / `DetailsMaxLength` | 10 / 500 |
+| `WebSockets:TicketTtlSeconds` | 30 |
+| Rate-limit policies (`Rooms:Join/Discover/MarkRead/Search/Profile`, …) | see `appsettings.json` |
+
+### Frontend environment variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `REACT_APP_API_URL` | `http://localhost:5086/api` | REST base URL |
+| `REACT_APP_WS_URL` | `ws://localhost:5086` | WebSocket base URL |
+
+See `frontend/.env.production.example` for a production template.
+
+---
+
+## Run locally
+
+### 1. Database
+
+Create the PostgreSQL database (the API applies EF Core migrations on
+startup outside `Testing`):
+
+```sql
+CREATE DATABASE chatapp_db;
+```
+
+### 2. File storage (optional, local MinIO)
+
+```powershell
+docker compose up -d   # MinIO on :9000, console on :9001
+```
+
+Then create a bucket in the MinIO console and set the `Storage:*` secrets as
+above. (Production deployments typically point `Storage:*` at Backblaze B2
+or Cloudflare R2 instead.)
+
+### 3. Backend
+
+```powershell
+$env:ASPNETCORE_URLS = "http://localhost:5086"
+$env:ASPNETCORE_ENVIRONMENT = "Development"
+dotnet run --project backend-aspnet/src/ChatRoom.Api/ChatRoom.Api.csproj
+```
+
+Health/smoke check: `GET http://localhost:5086/api/auth/username-available?u=someone`
+returns `200`. Swagger UI is available in Development.
+
+### 4. Frontend
+
+```powershell
 cd frontend
-npm install
+npm install --legacy-peer-deps
 npm start
 ```
 
-The app opens at `http://localhost:3000`. Make sure PostgreSQL and Memurai are running in the background.
+Open `http://localhost:3000`, sign up (check the backend console for the
+verification link if SMTP is not configured), verify your email, and log in.
+After login you land on `/rooms`.
+
+### 5. Calls (optional)
+
+Run a local LiveKit server (dev mode) listening on `:7880`, and set the
+`LiveKit:*` secrets. Two different browsers/accounts are the easiest way to
+test a call locally.
 
 ---
 
-## 🔌 API & WebSocket Reference
+## API reference
 
-<div align="center">
+All JSON uses snake_case field names. Errors use a consistent shape with
+machine-readable codes; the frontend surfaces them via a shared
+`parseApiError` helper. Rate-limited endpoints return `429` with the
+documented retry behaviour (see the verification doc).
+
+### Auth — `/api/auth`
 
 | Method | Endpoint | Description |
-|:---:|:---|:---|
-| `POST` | `/api/auth/register/` | Create an account |
-| `POST` | `/api/auth/login/` | Get JWT tokens |
-| `GET` | `/api/chat/rooms/` | List rooms |
-| `POST` | `/api/chat/rooms/<slug>/join/` | Join a room |
-| `GET` | `/api/chat/rooms/<slug>/messages/` | Paginated message history |
-| `POST` | `/api/chat/messages/<id>/react/` | Add/remove a reaction |
-| `GET` | `/api/chat/notifications/` | Get notifications |
+|---|---|---|
+| POST | `/register` | Legacy direct registration |
+| POST | `/signup/start` · `/signup/validate` · `/signup/complete` | Email-link signup flow |
+| POST | `/login` | Log in (`403 email_not_verified` until verified) |
+| POST | `/refresh` | Rotate refresh token (reuse detection) |
+| POST | `/logout` · `/logout-all` | Revoke current / all sessions |
+| GET | `/sessions` · DELETE `/sessions/{id:guid}` | List / revoke sessions |
+| GET | `/profile` | Current user profile |
+| GET | `/username-available?u=…` | Username availability (rate-limited) |
+| POST | `/verify-email` · `/resend-verification` | Email verification |
+| POST | `/forgot-password` · `/reset-password` · `/reset-password/validate` | Password reset flow |
+| POST | `/change-password` | Change password (bumps token version) |
 
-</div>
+### Rooms and messages — `/api/chat/rooms`, `/api/chat/messages`
 
-**WebSocket:**
-```
-wss://<railway-domain>/ws/chat/<room-slug>/?token=<access-token>
-```
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/chat/rooms` | Rooms for the current user |
+| GET | `/api/chat/rooms/preview` · `/discover` | Room preview / discovery feed |
+| POST | `/api/chat/rooms` | Create room |
+| GET | `/api/chat/rooms/{slug}` · PATCH · DELETE | Room detail / edit / delete |
+| POST | `/api/chat/rooms/{slug}/join` · `/leave` | Join / leave |
+| GET | `/api/chat/rooms/{slug}/members` | Members with roles |
+| POST · DELETE | `/api/chat/rooms/{slug}/members[/ {username}]` | Add / remove member |
+| GET | `/api/chat/rooms/{slug}/messages` | Paginated history |
+| POST | `/api/chat/rooms/{slug}/read` (alias `/mark-read`) | Advance read pointer |
+| POST · DELETE | `/api/chat/rooms/{slug}/mute` | Mute / unmute room notifications |
+| GET | `/api/chat/rooms/search-users` · `/api/chat/users/search` | User search |
+| DELETE | `/api/chat/messages/{id}` | Delete own message (idempotent) |
+| POST | `/api/chat/messages/{messageId}/react` | Toggle a reaction |
 
-```jsonc
-// send a message
-{ "type": "message", "message": "hello" }
+### Files — `/api/files`
 
-// send a reaction
-{ "type": "reaction", "message_id": 5, "emoji": "👍" }
-```
+| Method | Endpoint | Description |
+|---|---|---|
+| POST | `/init` | Start upload (single or multipart session) |
+| GET | `/{id}/parts` | List uploaded parts |
+| POST | `/{id}/resume` | Resume an incomplete session (`410` if expired) |
+| POST | `/{id}/complete` | Finalise upload (sniff + dedup) |
+| POST | `/{id}/abort` | Abandon upload |
+| POST | `/{id}/possession` | Claim an existing identical file |
+| GET | `/{id}/download` · `/{id}/thumbnail` | Presigned download / thumbnail |
+| GET | `/avatars/{fileId}` | Avatar file (short-lived presigned redirect) |
+
+### Calls — `/api/calls`, `/api/rtc`
+
+| Method | Endpoint | Description |
+|---|---|---|
+| POST | `/api/calls` | Create a call |
+| POST | `/api/calls/{callId}/invite` · `/answer` · `/decline` · `/end` | Call signalling |
+| POST | `/api/calls/{callId}/token` | LiveKit token for a participant |
+| POST | `/api/calls/{callId}/participants/{userId}/mute` · `/remove` | Moderation |
+| POST | `/api/calls/webhook` | LiveKit webhook |
+| GET | `/api/rtc/config` | Public client config (server URL) |
+| POST | `/api/rtc/connection-details` | LiveKit token + WS URL |
+
+### Social, profile and settings
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET · POST | `/api/chat/notifications` (+ `/{id}/read`, `/read`, `/clear`, `/unread-count`, DELETE `/{id}`) | Notification feed |
+| GET | `/api/chat/presence` | Who is online |
+| GET · POST · PUT · PATCH · DELETE | `/api/chat/profile/me`, `/api/chat/profile/{username}` | Profiles + avatar |
+| GET · PUT | `/api/chat/settings` | User settings (theme-independent prefs, receipts, auto-download, …) |
+| POST · DELETE · GET | `/api/chat/blocks[/{username}]` | Block / unblock / list |
+| POST | `/api/chat/reports` | Report a user (`202 Accepted`) |
+| GET · POST | `/api/chat/requests` (+ `/{id}/accept` · `/decline`, DELETE `/{id}`) | DM message requests |
+| POST | `/api/ws/ticket` | Short-lived WebSocket ticket |
 
 ---
 
-## 📞 Calls & Voice Notes: Limits
+## WebSocket protocol
 
-Calls and voice notes are being introduced in phases. Calls ring only while the site is open and the user's realtime connection is active; push notifications are not available. Calls are not end-to-end encrypted. Direct and private rooms are enabled by default; calls in public rooms remain disabled unless explicitly approved.
+| Endpoint | Purpose |
+|---|---|
+| `ws://<host>/ws/chat/{slug}/?token=<access-token>` | Room chat |
+| `ws://<host>/ws/user/?token=<access-token>&client_id=<id>` | Per-user events (calls, notifications, presence) |
 
-LiveKit Cloud Build currently includes 5,000 WebRTC participant-minutes per month and 100 concurrent connections, shared across free projects. ChatRoom's default account-wide safety cap is 5,000 participant-minutes per UTC month and blocks new calls at 80% (4,000 minutes); it protects the shared LiveKit allowance. A separate per-user cap defaults to 600 participant-minutes per month. Provider quotas can change, so verify the LiveKit pricing page before relying on these figures.
+Behaviour:
 
-Microphone and camera access require HTTPS or `localhost`. Voice notes will be limited to five minutes by default, with the duration configurable.
+- The server sends `auth_expiring` 60 s before the access token expires and
+  closes with code `4401` at expiry; clients refresh silently and reconnect.
+- Clients send `{"type":"ping"}` every ~20 s; the server replies `pong`.
+  Connections idle for ~70 s are reaped.
+- Client → server: `message`, `reaction` (`message_id`, `emoji`), `ping`.
+- Server → client: canonical message frames (including `avatar_url`),
+  `reaction`, `message_deleted` (`message_id`), `messages_read`
+  (`up_to_message_id`, filtered by receipt settings), `auth_expiring`,
+  presence and call signalling frames.
 
 ---
 
-## 🎯 What This Project Demonstrates
+## Database
 
-<div align="center">
+EF Core models with snake_case table/column mapping over the existing
+PostgreSQL schema (`chatapp_db`). Core areas:
 
-`REST API design` · `JWT authentication` · `WebSockets` · `Async Django (Channels)` · `Redis pub/sub` · `React state management` · `Protected routing` · `CI-style deployment (Vercel + Railway)`
+- **Identity:** users, profiles/avatars, refresh-token sessions, token
+  version, email-verification state.
+- **Chat:** rooms, room members (role, last-read pointer, mute), messages
+  (with attachment refs and sender avatar snapshots), reactions.
+- **Files:** file records (hash, MIME, storage key, voice-note metadata),
+  multipart upload sessions/parts.
+- **Social:** notifications, message requests, blocks, reports.
+- **Calls:** call records, participants, usage accounting.
+- **Settings:** per-user settings (read receipts, auto-download media, …).
 
-</div>
+Migrations live in `backend-aspnet/src/ChatRoom.Api/Migrations` and apply
+automatically on startup (outside `Testing`). Concurrency-sensitive paths
+(read pointers, counters, token rotation) are covered by PostgreSQL
+concurrency tests — see below.
+
+---
+
+## Security model
+
+- Access JWTs are short-lived; refresh tokens rotate on every use and reuse
+  of an old refresh token is treated as theft (session family revoked).
+- Password change/logout-all bump a per-user token version, invalidating
+  outstanding access tokens.
+- Email link tokens (verify/reset/signup) are stored hashed, single-purpose,
+  and expire after 30 minutes.
+- WebSocket auth uses short-lived tickets (30 s TTL) or access tokens;
+  expired sockets are closed and must re-authenticate.
+- Uploads are content-sniffed server-side; downloads/avatars use presigned
+  URLs with short TTLs. Secrets are provided via user-secrets/environment
+  only — never commit them.
+- Rate limiting is applied per endpoint class (auth attempts, joins,
+  searches, message bursts, …) with documented `429` behaviour.
+
+---
+
+## Calls, files and usage limits
+
+- **Calls** ring only while the callee's realtime connection is active (no
+  push notifications). Calls are not end-to-end encrypted. Public-room calls
+  are disabled. Monthly LiveKit participant-minute caps (per-user and
+  global) are configurable backend options — verify your provider's current
+  quota/pricing before relying on specific numbers.
+- **Voice notes** are capped at 5 minutes (300 000 ms) server-side; waveform
+  metadata is validated (≤64 points, values 0–255).
+- **Uploads:** files ≥512 KB use resumable multipart sessions (8 MB parts);
+  sessions expire after 24 hours. Message attachments are reference-counted
+  so shared deduplicated files survive single-message deletion.
+- **Known limitation:** files stored before the MIME-sniffing fix may keep an
+  incorrect detected type until re-uploaded.
+
+---
+
+## Testing and verification
+
+Frontend (from `frontend/`):
+
+```powershell
+npm run typecheck   # tsc --noEmit
+npm run lint        # eslint
+npm run build       # production build
+```
+
+Backend:
+
+```powershell
+dotnet test backend-aspnet/tests/ChatRoom.Tests/ChatRoom.Tests.csproj
+```
+
+`PostgresConcurrencyTests` require a PostgreSQL connection via the
+`TestPostgres__ConnectionString` environment variable (from user-secrets);
+without it they are skipped/fail with a clear message.
+
+Useful references:
+
+- `backend-aspnet/docs/verification/api-contract.md` — auth/rate-limit
+  contract verification notes and captured examples.
+- Smoke checks: `GET /` on `:3000` and
+  `GET /api/auth/username-available?u=smoke` on `:5086` should return `200`.
+
+---
+
+## Scripts quick reference
+
+| Task | Command |
+|---|---|
+| Frontend dev server | `cd frontend; npm start` (`:3000`) |
+| Frontend typecheck / lint / build | `npm run typecheck` · `npm run lint` · `npm run build` |
+| Backend API | `dotnet run --project backend-aspnet/src/ChatRoom.Api/ChatRoom.Api.csproj` (`:5086`) |
+| Backend tests | `dotnet test backend-aspnet/tests/ChatRoom.Tests/ChatRoom.Tests.csproj` |
+| Local MinIO | `docker compose up -d` (`:9000` / console `:9001`) |
+| New EF migration | `dotnet ef migrations add <Name> --project backend-aspnet/src/ChatRoom.Api/ChatRoom.Api.csproj` |
+
+---
+
+## Troubleshooting
+
+- **Port already in use:** stop the process bound to `3000`/`5086`, or run the
+  backend on another port with `ASPNETCORE_URLS` and point
+  `REACT_APP_API_URL` / `REACT_APP_WS_URL` at it.
+- **`Storage is not configured`** at startup: set `Storage:ServiceUrl`,
+  `Storage:AccessKey`, `Storage:SecretKey` (user-secrets/env), or start
+  MinIO with `docker compose up -d` and create a bucket.
+- **Incomplete SMTP configuration:** `Email:Host/User/Password/From` must be
+  set together (via user-secrets/env) or all left unset for the dev console
+  fallback.
+- **Login returns `email_not_verified`:** complete verification from the
+  emailed link (or the backend console output in local dev) first.
+- **Calls fail locally:** the LiveKit server must be reachable from the
+  browser (`LiveKit:Url` is sent to clients), and mic/camera need
+  `localhost`/HTTPS.
+- **WebSocket disconnects every ~14 minutes:** expected when the 15-minute
+  access token expires — the client refreshes on `auth_expiring`; check the
+  browser console/network tab for refresh failures if it does not recover.
+- **CORS errors in non-local deployments:** set the allowed frontend origins
+  via the `Cors:Origins` configuration/env for your deployment.
 
 ---
 
 <div align="center">
 
 Built by **Muhammad Qasim Akram**
-[GitHub](https://github.com/Qasim-Akram) · [Live Demo](https://chat-room-two-pi.vercel.app/)
 
 </div>
