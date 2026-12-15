@@ -117,7 +117,12 @@ export function Avatar({
       aria-hidden="true"
     >
       {showImg ? null : initials(name)}
-      {online !== undefined ? <span className="dot" style={{ background: online ? '#46c36b' : '#9a8f8a' }} /> : null}
+      {online !== undefined ? (
+        <span
+          className="dot"
+          style={{ background: online ? 'var(--on)' : 'color-mix(in srgb,var(--mu) 70%,transparent)' }}
+        />
+      ) : null}
     </span>
   );
   if (!onClick) return face;

@@ -1805,8 +1805,8 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           if (selectionMode) return;
           setMenuConfirm(false);
           setCtx({
-            x: Math.min(e.clientX, window.innerWidth - 256),
-            y: Math.min(e.clientY, window.innerHeight - 218),
+            x: Math.max(8, Math.min(e.clientX, window.innerWidth - 256)),
+            y: Math.max(8, Math.min(e.clientY, window.innerHeight - 264)),
             id: m.id,
           });
         }}
