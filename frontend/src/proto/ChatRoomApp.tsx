@@ -43,7 +43,8 @@ import {
   muteCallParticipant,
   startCall as startCallApi,
 } from '../api/calls';
-import { getAvatarUrl, uploadFile } from '../api/files';
+import { uploadFile } from '../api/files';
+import { Avatar, hueFor, initials, useResolvedAvatar } from './Avatar';
 import { LogoMark, Wordmark } from './Brand';
 import { parseUtc } from '../utils/time';
 import Conversation from './Conversation';
@@ -91,94 +92,6 @@ interface ConfirmSpec {
   action: () => void | Promise<void>;
 }
 
-function hueFor(name: string): number {
-  let h = 0;
-  for (let i = 0; i < name.length; i += 1) h = (h * 31 + name.charCodeAt(i)) >>> 0;
-  return h % 360;
-}
-
-function initials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return '?';
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-}
-
-function usable(url: string | null | undefined): boolean {
-  return !!url && /^(https?:|data:|blob:)/.test(url);
-}
-
-const avatarUrlCache = new Map<number, { url: string; exp: number }>();
-const avatarInflight = new Map<number, Promise<string | null>>();
-
-function cachedAvatar(id: number): string | null {
-  const hit = avatarUrlCache.get(id);
-  if (!hit) return null;
-  if (hit.exp <= Date.now()) {
-    avatarUrlCache.delete(id);
-    return null;
-  }
-  return hit.url;
-}
-
-function avatarIdFromUrl(url: string | null | undefined): number | null {
-  if (!url) return null;
-  const m = /^\/api\/files\/avatars\/(\d+)$/.exec(url.trim());
-  return m ? Number(m[1]) : null;
-}
-
-/**
- * Avatar values arrive as absolute URLs (http/data/blob) or as API paths
- * (/api/files/avatars/{id}) whose endpoint returns a presigned URL as JSON.
- * Resolve the latter to a fetchable image URL, with a module-level cache.
- */
-function useResolvedAvatar(imageUrl: string | null | undefined): string | null {
-  const avatarId = avatarIdFromUrl(imageUrl);
-  const direct =
-    imageUrl && avatarId === null && usable(imageUrl) ? imageUrl : null;
-  const [fetched, setFetched] = useState<string | null>(() =>
-    avatarId !== null ? cachedAvatar(avatarId) : null
-  );
-
-  useEffect(() => {
-    if (avatarId === null) {
-      setFetched(null);
-      return;
-    }
-    const cached = cachedAvatar(avatarId);
-    if (cached) {
-      setFetched(cached);
-      return;
-    }
-    let cancelled = false;
-    let pending = avatarInflight.get(avatarId);
-    if (!pending) {
-      pending = getAvatarUrl(avatarId)
-        .then((r) => {
-          if (r.url) {
-            const ttl = Math.max(30, (r.expires_in ?? 300) - 30);
-            avatarUrlCache.set(avatarId, { url: r.url, exp: Date.now() + ttl * 1000 });
-          }
-          return r.url || null;
-        })
-        .catch(() => null)
-        .then((u) => {
-          avatarInflight.delete(avatarId);
-          return u;
-        });
-      avatarInflight.set(avatarId, pending);
-    }
-    void pending.then((u) => {
-      if (!cancelled) setFetched(u);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [avatarId]);
-
-  return direct ?? fetched;
-}
-
 function roomDisplayName(item: RoomListItemDto): string {
   if (item.type === 'direct' && item.peer) return item.peer.display_name || item.peer.username;
   return item.name;
@@ -209,53 +122,6 @@ function previewText(item: RoomListItemDto): string {
   if (lm.kind === 'file') return 'File';
   if (lm.kind === 'call_log') return 'Call';
   return 'Message';
-}
-
-function Avatar({
-  name,
-  imageUrl,
-  allowImage = true,
-  online,
-  className = '',
-  onClick,
-}: {
-  name: string;
-  imageUrl?: string | null;
-  allowImage?: boolean;
-  online?: boolean;
-  className?: string;
-  onClick?: () => void;
-}) {
-  const resolvedUrl = useResolvedAvatar(imageUrl);
-  const showImg = allowImage && !!resolvedUrl;
-  const face = (
-    <span
-      className={`av ${className}`}
-      style={
-        showImg
-          ? { backgroundImage: `url(${resolvedUrl})`, backgroundSize: 'cover', backgroundPosition: 'center' }
-          : { background: `hsl(${hueFor(name)},75%,72%)` }
-      }
-      aria-hidden="true"
-    >
-      {showImg ? null : initials(name)}
-      {online !== undefined ? <span className="dot" style={{ background: online ? '#46c36b' : '#9a8f8a' }} /> : null}
-    </span>
-  );
-  if (!onClick) return face;
-  return (
-    <button
-      type="button"
-      className="avbtn"
-      aria-label={`View ${name} profile`}
-      onClick={(e) => {
-        e.stopPropagation();
-        onClick();
-      }}
-    >
-      {face}
-    </button>
-  );
 }
 
 const Icon = ({ d }: { d: string }) => (
@@ -375,6 +241,9 @@ export default function ChatRoomApp() {
   const selectedRoomId = roomDetail?.id ?? selectedRoom?.id ?? null;
   const isOwner = !!roomDetail?.created_by && !!user && roomDetail.created_by === user.id;
   const isDirect = roomDetail?.type === 'direct' || selectedRoom?.type === 'direct';
+  const headerPeer: { username: string; display_name: string; avatar_url: string; is_online: boolean | null } | null =
+    selectedRoom?.peer ??
+    (isDirect ? members.find((m) => m.username !== meUsername) ?? null : null);
 
   const openRoomBySlug = useCallback(
     (slug: string) => {
@@ -1217,7 +1086,7 @@ export default function ChatRoomApp() {
                 <p className="nh">Message requests</p>
                 {requests.map((req) => (
                   <div key={`req-${req.id}`} className="nitem">
-                    <Avatar name={req.from_username} onClick={() => openProfile(req.from_username)} />
+                    <Avatar name={req.from_username} imageUrl={req.from_avatar_url} onClick={() => openProfile(req.from_username)} />
                     <span className="tx">
                       <b>{req.from_username}</b>
                       <small>
@@ -1270,7 +1139,7 @@ export default function ChatRoomApp() {
                       }
                     }}
                   >
-                    <Avatar name={n.sender_username} />
+                    <Avatar name={n.sender_username} imageUrl={n.sender_avatar_url} />
                   </span>
                   <span className="tx">
                     <b>{n.sender_username}</b>
@@ -1478,6 +1347,18 @@ export default function ChatRoomApp() {
           <button type="button" className="ib narrow l" aria-label="Open rooms" onClick={() => setLeftOpen(true)}>
             <Icon d="M4 6h16M4 12h16M4 18h16" />
           </button>
+          {selectedSlug ? (
+            <Avatar
+              name={selectedName}
+              imageUrl={isDirect ? headerPeer?.avatar_url : undefined}
+              online={isDirect && headerPeer ? !!headerPeer.is_online : undefined}
+              onClick={
+                isDirect && headerPeer
+                  ? () => openProfile(headerPeer.username, headerPeer.display_name, headerPeer.avatar_url)
+                  : undefined
+              }
+            />
+          ) : null}
           <h2 id="rn">{selectedSlug ? selectedName : 'ChatRoom'}</h2>
           <button type="button" className="ib" aria-label="Audio call" disabled={!selectedSlug || inCall} onClick={() => void startCall('audio')}>
             <Icon d="M5 4h4l2 5-2.5 1.5a12 12 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z" />
@@ -1552,6 +1433,10 @@ export default function ChatRoomApp() {
         ) : callStatus === 'ringing' && incoming ? (
           <RingingGrid
             callerName={incoming.caller_username}
+            callerAvatarUrl={
+              members.find((m) => m.username === incoming.caller_username)?.avatar_url ||
+              (headerPeer?.username === incoming.caller_username ? headerPeer.avatar_url : undefined)
+            }
             onAnswer={() => void answerIncoming()}
             onDecline={() => void declineIncoming()}
           />

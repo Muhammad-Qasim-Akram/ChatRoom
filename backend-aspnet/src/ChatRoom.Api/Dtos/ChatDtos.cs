@@ -34,6 +34,7 @@ public class MessageDto
     public long Room { get; set; }            // room id (FK)
     public long Sender { get; set; }          // sender id (FK)
     public string SenderUsername { get; set; } = "";
+    public string SenderAvatarUrl { get; set; } = "";
     public string Content { get; set; } = "";
     public DateTime Timestamp { get; set; }
     public string MessageType { get; set; } = "text";
@@ -56,6 +57,7 @@ public class NotificationDto
 {
     public long Id { get; set; }
     public string SenderUsername { get; set; } = "";
+    public string SenderAvatarUrl { get; set; } = "";
     public string NotifType { get; set; } = "";   // "notif_type" (legacy, mirrors type)
     public string Preview { get; set; } = "";
     public string? RoomSlug { get; set; }         // "room_slug" (nullable)
@@ -283,6 +285,7 @@ public class MessageRequestDto
 {
     public long Id { get; set; }
     public string FromUsername { get; set; } = "";
+    public string FromAvatarUrl { get; set; } = "";
     public string ToUsername { get; set; } = "";
     public string Status { get; set; } = "pending";
     public string FirstMessage { get; set; } = "";

@@ -73,6 +73,7 @@ export interface UserNotification {
   notification: {
     id: number;
     sender_username: string;
+    sender_avatar_url: string;
     notif_type: string;
     preview: string;
     room_slug: string | null;

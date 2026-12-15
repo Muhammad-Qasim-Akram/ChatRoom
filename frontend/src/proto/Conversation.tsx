@@ -6,6 +6,7 @@ import { deleteMessage, getMessages, getRoom, markRead } from '../api/chat';
 import { compressImage, getDownloadUrl, getThumbnailUrl, uploadFile } from '../api/files';
 import { parseUtc } from '../utils/time';
 import type { AttachmentDto, MessageDto } from '../types';
+import { Avatar } from './Avatar';
 
 interface VMAttachment extends AttachmentDto {
   upload_id?: number;
@@ -15,6 +16,7 @@ interface VM {
   id: number;
   clientId?: string;
   sender_username: string;
+  sender_avatar_url?: string;
   content: string;
   timestamp: string;
   pending?: boolean;
@@ -73,6 +75,7 @@ function toVM(m: MessageDto): VM {
   return {
     id: m.id,
     sender_username: m.sender_username,
+    sender_avatar_url: m.sender_avatar_url ?? '',
     content: m.content ?? '',
     timestamp: m.timestamp,
     reactions: (m.reactions ?? []).map((r) => ({ emoji: r.emoji, username: r.username })),
@@ -468,6 +471,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           id: typeof data.message_id === 'number' ? data.message_id : -Date.now(),
           clientId,
           sender_username: typeof data.username === 'string' ? data.username : '',
+          sender_avatar_url: typeof data.avatar_url === 'string' ? data.avatar_url : '',
           content: typeof data.message === 'string' ? data.message : '',
           timestamp: typeof data.timestamp === 'string' ? data.timestamp : new Date().toISOString(),
           reactions: [],
@@ -1232,7 +1236,13 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           {mine ? (
             label
           ) : (
-            <>
+            <span className="trow">
+              <Avatar
+                name={m.sender_username}
+                imageUrl={m.sender_avatar_url}
+                className="sm"
+                onClick={() => onProfileClick?.(m.sender_username)}
+              />
               <button
                 type="button"
                 className="senderbtn"
@@ -1242,7 +1252,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                 {m.sender_username}
               </button>
               {` · ${time}`}
-            </>
+            </span>
           )}
         </div>
       </div>

@@ -25,6 +25,7 @@ export interface MessageDto {
   room: number;
   sender: number;
   sender_username: string;
+  sender_avatar_url: string;
   content: string;
   timestamp: string;
   message_type: 'text' | 'call_log';
@@ -45,6 +46,7 @@ export interface MessageReactionDto {
 export interface NotificationDto {
   id: number;
   sender_username: string;
+  sender_avatar_url: string;
   notif_type: string;
   preview: string;
   room_slug: string | null;
@@ -156,6 +158,7 @@ export interface CreateMessageRequestRequest {
 export interface MessageRequestDto {
   id: number;
   from_username: string;
+  from_avatar_url: string;
   to_username: string;
   status: string;
   first_message: string;

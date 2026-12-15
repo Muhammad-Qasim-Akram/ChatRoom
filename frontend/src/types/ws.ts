@@ -26,6 +26,7 @@ export interface ServerMessage {
   message_id: number;
   message: string;
   username: string;
+  avatar_url?: string;
   timestamp: string; // Django text format "YYYY-MM-DD HH:MM:SS+00:00"
   client_message_id: string | null;
   attachments: AttachmentDto[];

@@ -141,6 +141,7 @@ function decodeFrame(value: unknown): UserServerFrame {
           notification: {
             id: value.notification.id,
             sender_username: value.notification.sender_username,
+            sender_avatar_url: typeof value.notification.sender_avatar_url === 'string' ? value.notification.sender_avatar_url : '',
             notif_type: value.notification.notif_type,
             preview: value.notification.preview,
             room_slug: value.notification.room_slug,

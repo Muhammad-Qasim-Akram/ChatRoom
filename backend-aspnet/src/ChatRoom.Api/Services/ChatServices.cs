@@ -628,7 +628,7 @@ public class RoomsService : IRoomsService
             await _db.SaveChangesAsync(ct);
 
             // Create notification for each added user AND broadcast in real-time
-            var creator = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct);
+            var creator = await _db.Users.Include(u => u.Profile).FirstOrDefaultAsync(u => u.Id == userId, ct);
             var creatorName = creator?.Username ?? "Someone";
             
             foreach (var u in added)
@@ -657,6 +657,7 @@ public class RoomsService : IRoomsService
                     {
                         id = notification.Id,
                         sender_username = creatorName,
+                        sender_avatar_url = creator is null ? "" : AvatarUrls.Of(creator),
                         notif_type = notification.NotifType,
                         preview = notification.Preview,
                         room_slug = room.Slug,
@@ -1784,6 +1785,7 @@ public class NotificationsService : INotificationsService
         {
             Id = n.Id,
             SenderUsername = n.Sender?.Username ?? "",
+            SenderAvatarUrl = n.Sender is null ? "" : AvatarUrls.Of(n.Sender),
             NotifType = n.NotifType,
             Preview = n.Preview,
             RoomSlug = n.Room?.Slug,
@@ -1798,7 +1800,7 @@ public class NotificationsService : INotificationsService
     }
 
     private IQueryable<Notification> WithRelations() => _db.Notifications.AsNoTracking()
-        .Include(n => n.Sender).Include(n => n.Actor).Include(n => n.Room);
+        .Include(n => n.Sender).ThenInclude(u => u!.Profile).Include(n => n.Actor).Include(n => n.Room);
 
     public async Task<List<NotificationDto>> ListUnreadAsync(long userId, CancellationToken ct)
     {
@@ -2326,6 +2328,15 @@ internal static class MessageQueries
 
         var messageIds = list.Select(m => m.Id).ToArray();
         if (messageIds.Length == 0) return list;
+
+        var senderIds = list.Select(m => m.Sender).Distinct().ToArray();
+        var senders = await db.Users.AsNoTracking()
+            .Where(u => senderIds.Contains(u.Id))
+            .Include(u => u.Profile)
+            .ToListAsync(ct);
+        var senderAvatars = senders.ToDictionary(u => u.Id, AvatarUrls.Of);
+        foreach (var message in list)
+            message.SenderAvatarUrl = senderAvatars.GetValueOrDefault(message.Sender, "");
 
         var attachmentRows = await db.MessageAttachments
             .Where(a => messageIds.Contains(a.MessageId))

@@ -9,6 +9,7 @@ import {
 import type { TrackReference } from '@livekit/components-react';
 import { Track } from 'livekit-client';
 import type { Participant as LKParticipant, RemoteParticipant } from 'livekit-client';
+import { Avatar } from './Avatar';
 
 function hueFor(key: string): number {
   let h = 0;
@@ -184,11 +185,12 @@ export function LiveCallStage({ isVideoCall, isHost, onEnd, onHostMute, onToast 
 
 interface RingingGridProps {
   callerName: string;
+  callerAvatarUrl?: string;
   onAnswer: () => void;
   onDecline: () => void;
 }
 
-export function RingingGrid({ callerName, onAnswer, onDecline }: RingingGridProps) {
+export function RingingGrid({ callerName, callerAvatarUrl, onAnswer, onDecline }: RingingGridProps) {
   return (
     <>
       <div className="grid" id="grid">
@@ -199,7 +201,11 @@ export function RingingGrid({ callerName, onAnswer, onDecline }: RingingGridProp
           aria-label={`Answer call from ${callerName}`}
           onClick={onAnswer}
         >
-          <span>{(callerName[0] || '?').toUpperCase()}</span>
+          {callerAvatarUrl ? (
+            <Avatar name={callerName} imageUrl={callerAvatarUrl} className="lg" />
+          ) : (
+            <span>{(callerName[0] || '?').toUpperCase()}</span>
+          )}
           <span className="nm">{callerName}</span>
         </button>
         <button

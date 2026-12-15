@@ -69,7 +69,7 @@ public sealed class MessageRequestsService : IMessageRequestsService
         var pending = await _db.MessageRequests.AsNoTracking().FirstOrDefaultAsync(r =>
             r.FromUserId == fromUserId && r.ToUserId == target.Id && r.Status == MessageRequestStatuses.Pending, ct);
         if (pending is not null)
-            return Map(pending, await UsernameAsync(pending.FromUserId, ct), target.Username);
+            return Map(pending, await UsernameAsync(pending.FromUserId, ct), target.Username, await AvatarUrlAsync(pending.FromUserId, ct));
 
         // Declined within cooldown: silent success, create nothing.
         var cutoff = DateTime.UtcNow.AddDays(-_options.DeclineCooldownDays);
@@ -111,7 +111,7 @@ public sealed class MessageRequestsService : IMessageRequestsService
             var winner = await _db.MessageRequests.AsNoTracking().FirstOrDefaultAsync(r =>
                 r.FromUserId == fromUserId && r.ToUserId == target.Id && r.Status == MessageRequestStatuses.Pending, ct);
             if (winner is null) throw;
-            return Map(winner, await UsernameAsync(winner.FromUserId, ct), target.Username);
+            return Map(winner, await UsernameAsync(winner.FromUserId, ct), target.Username, await AvatarUrlAsync(winner.FromUserId, ct));
         }
 
         // Phase 3C: notify the recipient (message_request is allowed even for
@@ -123,7 +123,7 @@ public sealed class MessageRequestsService : IMessageRequestsService
             new { request_id = request.Id, from_username = fromUsername }));
         await _db.SaveChangesAsync(ct);
 
-        return Map(request, fromUsername, target.Username);
+        return Map(request, fromUsername, target.Username, await AvatarUrlAsync(fromUserId, ct));
     }
 
     public async Task<List<MessageRequestDto>> ListAsync(long userId, string? direction, CancellationToken ct)
@@ -140,8 +140,10 @@ public sealed class MessageRequestsService : IMessageRequestsService
 
         var rows = await query.OrderByDescending(r => r.CreatedAt).Take(100).ToListAsync(ct);
         var names = await UsernamesAsync(rows.SelectMany(r => new[] { r.FromUserId, r.ToUserId }).Distinct(), ct);
+        var avatars = await UserAvatarsAsync(rows.Select(r => r.FromUserId).Distinct(), ct);
         return rows.Select(r => Map(r,
-            names.GetValueOrDefault(r.FromUserId, ""), names.GetValueOrDefault(r.ToUserId, ""))).ToList();
+            names.GetValueOrDefault(r.FromUserId, ""), names.GetValueOrDefault(r.ToUserId, ""),
+            avatars.GetValueOrDefault(r.FromUserId, ""))).ToList();
     }
 
     public async Task<RoomDto> AcceptAsync(long userId, long requestId, CancellationToken ct)
@@ -203,14 +205,14 @@ public sealed class MessageRequestsService : IMessageRequestsService
         {
             // Idempotent when already in the target state.
             if (request.Status == targetStatus)
-                return Map(request, await UsernameAsync(request.FromUserId, ct), await UsernameAsync(request.ToUserId, ct));
+                return Map(request, await UsernameAsync(request.FromUserId, ct), await UsernameAsync(request.ToUserId, ct), await AvatarUrlAsync(request.FromUserId, ct));
             throw new ApiErrorException(StatusCodes.Status409Conflict, "request_not_pending");
         }
 
         request.Status = targetStatus;
         request.RespondedAt = DateTime.UtcNow;
         await _db.SaveChangesAsync(ct);
-        return Map(request, await UsernameAsync(request.FromUserId, ct), await UsernameAsync(request.ToUserId, ct));
+        return Map(request, await UsernameAsync(request.FromUserId, ct), await UsernameAsync(request.ToUserId, ct), await AvatarUrlAsync(request.FromUserId, ct));
     }
 
     private static bool ExpireIfStale(MessageRequest request)
@@ -256,12 +258,35 @@ public sealed class MessageRequestsService : IMessageRequestsService
             .ToListAsync(ct)).ToDictionary(u => u.Id, u => u.Username);
     }
 
+    private static string AvatarUrlOf(long? avatarFileId, string? profileUrl) =>
+        avatarFileId is not null ? $"/api/files/avatars/{avatarFileId.Value}" : profileUrl ?? "";
+
+    private async Task<string> AvatarUrlAsync(long userId, CancellationToken ct)
+    {
+        var row = await _db.Users.AsNoTracking()
+            .Where(u => u.Id == userId)
+            .Select(u => new { u.AvatarFileId, ProfileUrl = u.Profile != null ? u.Profile.AvatarUrl : null })
+            .FirstOrDefaultAsync(ct);
+        return row is null ? "" : AvatarUrlOf(row.AvatarFileId, row.ProfileUrl);
+    }
+
+    private async Task<Dictionary<long, string>> UserAvatarsAsync(IEnumerable<long> ids, CancellationToken ct)
+    {
+        var list = ids.ToList();
+        var rows = await _db.Users.AsNoTracking()
+            .Where(u => list.Contains(u.Id))
+            .Select(u => new { u.Id, u.AvatarFileId, ProfileUrl = u.Profile != null ? u.Profile.AvatarUrl : null })
+            .ToListAsync(ct);
+        return rows.ToDictionary(u => u.Id, u => AvatarUrlOf(u.AvatarFileId, u.ProfileUrl));
+    }
+
     private async Task<MessageRequestDto> SilentDtoAsync(long fromUserId, string toUsername, string first, CancellationToken ct)
     {
         return new MessageRequestDto
         {
             Id = 0,
             FromUsername = await UsernameAsync(fromUserId, ct),
+            FromAvatarUrl = await AvatarUrlAsync(fromUserId, ct),
             ToUsername = toUsername,
             Status = MessageRequestStatuses.Pending,
             FirstMessage = first,
@@ -270,10 +295,11 @@ public sealed class MessageRequestsService : IMessageRequestsService
         };
     }
 
-    private static MessageRequestDto Map(MessageRequest r, string fromUsername, string toUsername) => new()
+    private static MessageRequestDto Map(MessageRequest r, string fromUsername, string toUsername, string fromAvatarUrl = "") => new()
     {
         Id = r.Id,
         FromUsername = fromUsername,
+        FromAvatarUrl = fromAvatarUrl,
         ToUsername = toUsername,
         Status = r.Status,
         FirstMessage = r.FirstMessage,

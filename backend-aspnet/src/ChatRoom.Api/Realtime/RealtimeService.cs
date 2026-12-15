@@ -314,6 +314,7 @@ public class RealtimeService : IRealtimeService
             message_id = message.Id,
             message = content,
             username = user.Username,
+            avatar_url = AvatarUrls.Of(user),
             timestamp = FormatTimestamp(message.Timestamp),
             client_message_id = clientMessageId,
             attachments = attachmentDtos, // additive; old clients ignore it
@@ -337,12 +338,16 @@ public class RealtimeService : IRealtimeService
             Id = a.Id, Name = a.Name, Size = a.Size, Mime = a.Mime, Kind = a.Kind,
             Meta = Files.VoiceMeta.Parse(a.Meta),
         }).ToList();
+        var sender = await _db.Users.AsNoTracking()
+            .Include(u => u.Profile)
+            .FirstOrDefaultAsync(u => u.Username == username, ct);
         var frame = new Dictionary<string, object?>
         {
             ["type"] = "message",
             ["message_id"] = message.Id,
             ["message"] = message.Content,
             ["username"] = username,
+            ["avatar_url"] = sender is null ? "" : AvatarUrls.Of(sender),
             ["timestamp"] = FormatTimestamp(message.Timestamp),
             ["client_message_id"] = clientMessageId,
             ["attachments"] = atts,
