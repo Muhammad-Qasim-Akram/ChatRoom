@@ -183,6 +183,7 @@ export default function ChatRoomApp() {
   const [reportDetails, setReportDetails] = useState('');
   const [leftOpen, setLeftOpen] = useState(false);
   const [rightOpen, setRightOpen] = useState(false);
+  const [rightClosed, setRightClosed] = useState(false);
   const [toastText, setToastText] = useState('');
   const [toastOn, setToastOn] = useState(false);
   const [myProfile, setMyProfile] = useState<UserProfileDto | null>(null);
@@ -585,6 +586,7 @@ export default function ChatRoomApp() {
         toast(`${frame.caller_username} is calling`);
         openRoomBySlug(frame.room_slug);
         setRightOpen(true);
+        setRightClosed(false);
       } else if (frame.type === 'call_in_progress') {
         if (activeCallRef.current?.id === frame.call_id) {
           setActiveCall((prev) => (prev ? { ...prev, participant_count: frame.participant_count } : prev));
@@ -726,6 +728,7 @@ export default function ChatRoomApp() {
     if (!selectedSlug || callStatus === 'live' || callStatus === 'connecting') return;
     setCallStatus('connecting');
     setRightOpen(true);
+    setRightClosed(false);
     startedAtRef.current = Date.now();
     secondsRef.current = 0;
     try {
@@ -1051,7 +1054,7 @@ export default function ChatRoomApp() {
   };
 
   return (
-    <div className={`app${collapsed ? ' col' : ''}`}>
+    <div className={`app${collapsed ? ' col' : ''}${rightClosed ? ' rclosed' : ''}`}>
       <section
         id="left"
         className={`pane${leftOpen ? ' o' : ''}`}
@@ -1172,12 +1175,30 @@ export default function ChatRoomApp() {
 
         <div className="tabs" role="tablist" aria-label="Browse">
           <button type="button" role="tab" aria-selected={tab === 'rooms'} onClick={() => setTab('rooms')}>
+            <span className="tabic" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M4 11l8-7 8 7v9a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z" />
+              </svg>
+            </span>
             Rooms
           </button>
           <button type="button" role="tab" aria-selected={tab === 'disc'} onClick={() => setTab('disc')}>
+            <span className="tabic" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M15.5 8.5 13 13l-4.5 2.5L11 11z" />
+              </svg>
+            </span>
             Discover
           </button>
           <button type="button" role="tab" aria-selected={tab === 'ppl'} onClick={() => setTab('ppl')}>
+            <span className="tabic" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                <circle cx="9" cy="7" r="4" />
+                <path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a2 2 0 0 1 0 3.8" />
+              </svg>
+            </span>
             People
           </button>
         </div>
@@ -1259,7 +1280,14 @@ export default function ChatRoomApp() {
               </p>
             ) : (
               discoverItems.map((d, i) => (
-                <div key={d.slug} className="row" style={{ '--i': i } as React.CSSProperties}>
+                <div
+                  key={d.slug}
+                  className="row"
+                  style={{ '--i': i } as React.CSSProperties}
+                  onClick={() => {
+                    if (collapsed) setCollapsed(false);
+                  }}
+                >
                   <Avatar name={d.name} />
                   <span className="tx">
                     <b>{d.name}</b>
@@ -1282,7 +1310,14 @@ export default function ChatRoomApp() {
             </p>
           ) : (
             filteredContacts.map((c, i) => (
-              <div key={c.username} className="row" style={{ '--i': i } as React.CSSProperties}>
+              <div
+                key={c.username}
+                className="row"
+                style={{ '--i': i } as React.CSSProperties}
+                onClick={() => {
+                  if (collapsed) setCollapsed(false);
+                }}
+              >
                 <Avatar name={c.display_name} imageUrl={c.avatar_url} online={c.is_online} onClick={() => openProfile(c.username, c.display_name, c.avatar_url)} />
                 <span className="tx">
                   <b>{c.display_name}</b>
@@ -1373,7 +1408,16 @@ export default function ChatRoomApp() {
           <button type="button" className="ib" aria-label="Video call" disabled={!selectedSlug || inCall} onClick={() => void startCall('video')}>
             <Icon d="M3 7a2 2 0 012-2h9a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2zM16 10l5-3v10l-5-3" />
           </button>
-          <button type="button" className="ib narrow r" aria-label="Open members" onClick={() => setRightOpen(true)}>
+          <button
+            type="button"
+            className="ib mtoggle"
+            aria-label="Open members"
+            aria-expanded={!rightClosed}
+            onClick={() => {
+              setRightOpen(true);
+              setRightClosed(false);
+            }}
+          >
             <Icon d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2M23 21v-2a4 4 0 00-3-3.9M16 3.1a4 4 0 010 7.8" />
             <circle cx="9" cy="7" r="4" />
           </button>
@@ -1408,7 +1452,15 @@ export default function ChatRoomApp() {
               {fmtClock(seconds)}
             </span>
           ) : null}
-          <button type="button" className="ib" aria-label="Close panel" onClick={() => setRightOpen(false)}>
+          <button
+            type="button"
+            className="ib"
+            aria-label="Close panel"
+            onClick={() => {
+              setRightOpen(false);
+              setRightClosed(true);
+            }}
+          >
             <Icon d="M6 6l12 12M18 6L6 18" />
           </button>
         </div>
