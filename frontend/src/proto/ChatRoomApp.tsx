@@ -38,7 +38,7 @@ import {
   muteCallParticipant,
   startCall as startCallApi,
 } from '../api/calls';
-import { uploadFile } from '../api/files';
+import { getAvatarUrl, uploadFile } from '../api/files';
 import { LogoMark, Wordmark } from './Brand';
 import { parseUtc } from '../utils/time';
 import Conversation from './Conversation';
@@ -93,7 +93,63 @@ function initials(name: string): string {
 }
 
 function usable(url: string | null | undefined): boolean {
-  return !!url && /^(https?:|data:|\/)/.test(url);
+  return !!url && /^(https?:|data:|blob:)/.test(url);
+}
+
+const avatarUrlCache = new Map<number, string>();
+const avatarInflight = new Map<number, Promise<string | null>>();
+
+function avatarIdFromUrl(url: string | null | undefined): number | null {
+  if (!url) return null;
+  const m = /^\/api\/files\/avatars\/(\d+)$/.exec(url.trim());
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Avatar values arrive as absolute URLs (http/data/blob) or as API paths
+ * (/api/files/avatars/{id}) whose endpoint returns a presigned URL as JSON.
+ * Resolve the latter to a fetchable image URL, with a module-level cache.
+ */
+function useResolvedAvatar(imageUrl: string | null | undefined): string | null {
+  const avatarId = avatarIdFromUrl(imageUrl);
+  const direct =
+    imageUrl && avatarId === null && usable(imageUrl) ? imageUrl : null;
+  const [fetched, setFetched] = useState<string | null>(() =>
+    avatarId !== null ? avatarUrlCache.get(avatarId) ?? null : null
+  );
+
+  useEffect(() => {
+    if (avatarId === null) {
+      setFetched(null);
+      return;
+    }
+    const cached = avatarUrlCache.get(avatarId);
+    if (cached) {
+      setFetched(cached);
+      return;
+    }
+    let cancelled = false;
+    let pending = avatarInflight.get(avatarId);
+    if (!pending) {
+      pending = getAvatarUrl(avatarId)
+        .then((r) => r.url)
+        .catch(() => null)
+        .then((u) => {
+          avatarInflight.delete(avatarId);
+          if (u) avatarUrlCache.set(avatarId, u);
+          return u;
+        });
+      avatarInflight.set(avatarId, pending);
+    }
+    void pending.then((u) => {
+      if (!cancelled) setFetched(u);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [avatarId]);
+
+  return direct ?? fetched;
 }
 
 function roomDisplayName(item: RoomListItemDto): string {
@@ -141,13 +197,14 @@ function Avatar({
   online?: boolean;
   className?: string;
 }) {
-  const showImg = allowImage && usable(imageUrl);
+  const resolvedUrl = useResolvedAvatar(imageUrl);
+  const showImg = allowImage && !!resolvedUrl;
   return (
     <span
       className={`av ${className}`}
       style={
         showImg
-          ? { backgroundImage: `url(${imageUrl})`, backgroundSize: 'cover', backgroundPosition: 'center' }
+          ? { backgroundImage: `url(${resolvedUrl})`, backgroundSize: 'cover', backgroundPosition: 'center' }
           : { background: `hsl(${hueFor(name)},75%,72%)` }
       }
       aria-hidden="true"
@@ -1748,6 +1805,7 @@ function SettingsDialog({
   };
 
   const shownAvatar = avatarPreview || (avatarRemoved ? null : myProfile?.avatar_url);
+  const resolvedShownAvatar = useResolvedAvatar(shownAvatar);
   const shownName = form.display_name || myProfile?.username || '';
 
   return (
@@ -1757,19 +1815,23 @@ function SettingsDialog({
         <span
           className="av big"
           style={
-            usable(shownAvatar)
-              ? { backgroundImage: `url(${shownAvatar})` }
+            resolvedShownAvatar
+              ? {
+                  backgroundImage: `url(${resolvedShownAvatar})`,
+                  backgroundSize: 'cover',
+                  backgroundPosition: 'center',
+                }
               : { background: `hsl(${hueFor(shownName || '?')},75%,72%)` }
           }
           aria-hidden="true"
         >
-          {usable(shownAvatar) ? null : initials(shownName || '?')}
+          {resolvedShownAvatar ? null : initials(shownName || '?')}
         </span>
         <div>
           <button type="button" className="lk" onClick={() => fileRef.current?.click()}>
             Change photo
           </button>
-          {usable(shownAvatar) || avatarFile || avatarPreview ? (
+          {resolvedShownAvatar || avatarFile || avatarPreview ? (
             <button
               type="button"
               className="lk"

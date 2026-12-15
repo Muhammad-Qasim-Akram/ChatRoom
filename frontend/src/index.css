@@ -193,3 +193,5 @@ dialog input[type=text],dialog input[type=search]{width:100%;height:44px;border-
 .dd .mu.b:hover{background:var(--hov)}
 /* segmented control selected state must differ in dark mode (--hd == --card there) */
 [data-theme=dark] .seg input:checked+span{background:var(--me);color:var(--met);border-color:var(--me);font-weight:700}
+/* voice-note seek progress: bars behind the playhead take the accent colour */
+.vn .wv i.played{background:var(--acc);opacity:1}

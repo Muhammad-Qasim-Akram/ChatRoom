@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { tokenStore } from '../auth/tokenStore';
 import { getMessages, getRoom, markRead } from '../api/chat';
-import { getDownloadUrl, getThumbnailUrl, uploadFile } from '../api/files';
+import { compressImage, getDownloadUrl, getThumbnailUrl, uploadFile } from '../api/files';
 import { parseUtc } from '../utils/time';
 import type { AttachmentDto, MessageDto } from '../types';
 
@@ -23,11 +24,28 @@ interface VM {
 interface UploadVM {
   key: number;
   name: string;
+  size: number;
   progress: number;
   note: string;
   done: boolean;
   failed: boolean;
+  awaitingChoice?: boolean;
   uploadId?: number;
+}
+
+function fmtBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function isCompressibleImage(file: File): boolean {
+  return (
+    file.type.startsWith('image/') &&
+    file.type !== 'image/gif' &&
+    file.size >= 200 * 1024
+  );
 }
 
 interface ConversationProps {
@@ -64,8 +82,11 @@ function toVM(m: MessageDto): VM {
 
 function VoiceNote({ attachment }: { attachment: VMAttachment }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const waveRef = useRef<HTMLSpanElement | null>(null);
+  const seekingRef = useRef(false);
   const [playing, setPlaying] = useState(false);
   const [duration, setDuration] = useState(0);
+  const [currentTime, setCurrentTime] = useState(0);
   const bars = React.useMemo(
     () =>
       Array.from({ length: 34 }, (_, i) => ({
@@ -74,6 +95,7 @@ function VoiceNote({ attachment }: { attachment: VMAttachment }) {
       })),
     [attachment.id]
   );
+  const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
 
   useEffect(() => {
     let cancelled = false;
@@ -84,8 +106,19 @@ function VoiceNote({ attachment }: { attachment: VMAttachment }) {
           if (cancelled) return;
           audio = new Audio(res.url);
           audio.preload = 'metadata';
-          audio.onloadedmetadata = () => setDuration(audio?.duration ?? 0);
-          audio.onended = () => setPlaying(false);
+          audio.onloadedmetadata = () => {
+            setDuration(audio?.duration ?? 0);
+            setCurrentTime(audio?.currentTime ?? 0);
+          };
+          audio.ontimeupdate = () => {
+            if (!seekingRef.current) setCurrentTime(audio?.currentTime ?? 0);
+          };
+          audio.onplay = () => setPlaying(true);
+          audio.onpause = () => setPlaying(false);
+          audio.onended = () => {
+            setPlaying(false);
+            setCurrentTime(audio?.duration ?? 0);
+          };
           audioRef.current = audio;
         })
         .catch(() => undefined);
@@ -93,6 +126,7 @@ function VoiceNote({ attachment }: { attachment: VMAttachment }) {
     return () => {
       cancelled = true;
       audio?.pause();
+      if (audioRef.current === audio) audioRef.current = null;
     };
   }, [attachment.id]);
 
@@ -103,35 +137,103 @@ function VoiceNote({ attachment }: { attachment: VMAttachment }) {
       audio.pause();
       setPlaying(false);
     } else {
-      void audio.play().then(() => setPlaying(true)).catch(() => undefined);
+      setPlaying(true);
+      void audio.play().catch(() => setPlaying(false));
     }
   };
 
+  const seekToFraction = (fraction: number) => {
+    const audio = audioRef.current;
+    if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+    const clamped = Math.max(0, Math.min(1, fraction));
+    const t = clamped * audio.duration;
+    audio.currentTime = t;
+    setCurrentTime(t);
+  };
+
+  const seekFromClientX = (clientX: number) => {
+    const el = waveRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    seekToFraction((clientX - rect.left) / rect.width);
+  };
+
   return (
-    <div
-      className={`vn${playing ? ' go' : ''}`}
-      role="button"
-      tabIndex={0}
-      aria-label="Play voice note"
-      onClick={toggle}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          toggle();
-        }
-      }}
-    >
-      <span className="pl">
-        <svg className="ico" viewBox="0 0 24 24" fill="currentColor">
-          <path d="M8 5v14l11-7z" />
+    <div className={`vn${playing ? ' go' : ''}`} role="group" aria-label="Voice note">
+      <span
+        className="pl"
+        role="button"
+        tabIndex={0}
+        aria-label={playing ? 'Pause voice note' : 'Play voice note'}
+        onClick={toggle}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            toggle();
+          }
+        }}
+      >
+        <svg className="ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          {playing ? (
+            <path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" />
+          ) : (
+            <path d="M8 5v14l11-7z" />
+          )}
         </svg>
       </span>
-      <span className="wv" aria-hidden="true">
-        {bars.map((b) => (
-          <i key={b.i} style={{ '--h': `${b.h}px`, '--i': b.i } as React.CSSProperties} />
-        ))}
+      <span
+        ref={waveRef}
+        className="wv"
+        role="slider"
+        tabIndex={0}
+        aria-label="Seek voice note"
+        aria-valuemin={0}
+        aria-valuemax={Math.round(duration)}
+        aria-valuenow={Math.round(currentTime)}
+        aria-valuetext={`${fmtDuration(currentTime)} of ${fmtDuration(duration)}`}
+        style={{ cursor: 'pointer', touchAction: 'none' }}
+        onPointerDown={(e) => {
+          seekingRef.current = true;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          seekFromClientX(e.clientX);
+        }}
+        onPointerMove={(e) => {
+          if (seekingRef.current) seekFromClientX(e.clientX);
+        }}
+        onPointerUp={() => {
+          seekingRef.current = false;
+        }}
+        onPointerCancel={() => {
+          seekingRef.current = false;
+        }}
+        onKeyDown={(e) => {
+          const audio = audioRef.current;
+          if (!audio) return;
+          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            const delta = e.key === 'ArrowRight' ? 5 : -5;
+            const t = Math.max(0, Math.min(audio.duration || 0, audio.currentTime + delta));
+            audio.currentTime = t;
+            setCurrentTime(t);
+          }
+        }}
+      >
+        {bars.map((b) => {
+          const played = progress > 0 && (b.i + 1) / bars.length <= progress;
+          const atPlayhead = playing && Math.abs((b.i + 0.5) / bars.length - progress) < 0.5 / bars.length;
+          return (
+            <i
+              key={b.i}
+              className={`${played ? 'played' : ''}${atPlayhead ? ' at' : ''}`}
+              style={{ '--h': `${b.h}px`, '--i': b.i } as React.CSSProperties}
+            />
+          );
+        })}
       </span>
-      <span className="tm">{fmtDuration(duration)}</span>
+      <span className="tm">
+        {fmtDuration(currentTime)} / {fmtDuration(duration)}
+      </span>
     </div>
   );
 }
@@ -194,6 +296,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   const fileRef = useRef<HTMLInputElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const uploadKeyRef = useRef(0);
+  const choiceFilesRef = useRef<Map<number, File>>(new Map());
   const tempIdRef = useRef(0);
   const sentAttachmentsRef = useRef<Record<string, { upload_id: number; name: string; mime: string; kind: 'file' | 'image' }[]>>({});
   const typingTimersRef = useRef<Record<string, number>>({});
@@ -225,6 +328,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     setLoading(true);
     setMessages([]);
     setUploads([]);
+    choiceFilesRef.current.clear();
     setPending([]);
     setTypingUsers([]);
     lastReadRef.current = 0;
@@ -244,11 +348,36 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     };
   }, [slug, scrollBottom]);
 
-  useEffect(() => {
-    if (!slug || !accessToken) return;
+  const wsGenRef = useRef(0);
+  const wsReconnectTimerRef = useRef<number | undefined>(undefined);
+  const wsConnectPromiseRef = useRef<Promise<boolean> | null>(null);
+  const wsResolveRef = useRef<((ok: boolean) => void) | null>(null);
+  const startConnectionRef = useRef<() => Promise<boolean>>(async () => false);
+
+  const startConnection = useCallback((): Promise<boolean> => {
+    const existing = wsRef.current;
+    if (existing && existing.readyState === WebSocket.OPEN) return Promise.resolve(true);
+    if (
+      existing &&
+      existing.readyState === WebSocket.CONNECTING &&
+      wsConnectPromiseRef.current
+    ) {
+      return wsConnectPromiseRef.current;
+    }
+    if (!slug) return Promise.resolve(false);
+    const token = tokenStore.getAccess() ?? accessToken;
+    if (!token) return Promise.resolve(false);
+    const gen = ++wsGenRef.current;
     const wsUrl = process.env.REACT_APP_WS_URL || 'ws://localhost:5086';
-    const ws = new WebSocket(`${wsUrl}/ws/chat/${slug}/?token=${encodeURIComponent(accessToken)}`);
+    const ws = new WebSocket(`${wsUrl}/ws/chat/${slug}/?token=${encodeURIComponent(token)}`);
     wsRef.current = ws;
+    const promise = new Promise<boolean>((resolve) => {
+      wsResolveRef.current = resolve;
+    });
+    wsConnectPromiseRef.current = promise;
+    ws.onopen = () => {
+      if (gen === wsGenRef.current) wsResolveRef.current?.(true);
+    };
 
     ws.onmessage = (event) => {
       let data: Record<string, unknown>;
@@ -332,14 +461,53 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         );
       }
     };
+    ws.onerror = () => {
+      if (gen === wsGenRef.current) wsResolveRef.current?.(false);
+    };
     ws.onclose = () => {
       if (wsRef.current === ws) wsRef.current = null;
+      if (gen === wsGenRef.current) {
+        wsResolveRef.current?.(false);
+        window.clearTimeout(wsReconnectTimerRef.current);
+        wsReconnectTimerRef.current = window.setTimeout(() => {
+          if (gen === wsGenRef.current) void startConnectionRef.current();
+        }, 1200);
+      }
     };
-    return () => {
-      ws.close();
-      if (wsRef.current === ws) wsRef.current = null;
-    };
+    return promise;
   }, [slug, accessToken, meUsername, onToast]);
+  startConnectionRef.current = startConnection;
+
+  const ensureConnected = useCallback(async (): Promise<boolean> => {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      if (wsRef.current?.readyState === WebSocket.OPEN) return true;
+      const attempt = startConnection();
+      const ok = await Promise.race([
+        attempt,
+        new Promise<boolean>((r) => window.setTimeout(() => r(false), 2500)),
+      ]);
+      if (ok && wsRef.current?.readyState === WebSocket.OPEN) return true;
+    }
+    return wsRef.current?.readyState === WebSocket.OPEN;
+  }, [startConnection]);
+
+  useEffect(() => {
+    void startConnection();
+    return () => {
+      wsGenRef.current += 1;
+      window.clearTimeout(wsReconnectTimerRef.current);
+      wsResolveRef.current?.(false);
+      const ws = wsRef.current;
+      wsRef.current = null;
+      wsConnectPromiseRef.current = null;
+      try {
+        ws?.close();
+      } catch {
+        // ignore
+      }
+    };
+  }, [startConnection]);
 
   useEffect(() => {
     scrollBottom();
@@ -393,41 +561,54 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     typingSentRef.current.timer = window.setTimeout(() => sendTyping('stop'), 2500);
   };
 
-  const startUpload = async (file: File) => {
+  const startUpload = async (
+    file: File,
+    opts?: { reuseKey?: number; doneNote?: string }
+  ): Promise<number | null> => {
     if (!roomId || !slug) {
       onToast('Open a room before attaching files.');
       return null;
     }
-    const key = ++uploadKeyRef.current;
+    const key = opts?.reuseKey ?? ++uploadKeyRef.current;
     const isImage = file.type.startsWith('image/');
-    setUploads((prev) => [...prev, { key, name: file.name, progress: 0, note: 'Hashing file…', done: false, failed: false }]);
+    if (opts?.reuseKey !== undefined) {
+      setUploads((prev) =>
+        prev.map((u) =>
+          u.key === key
+            ? { ...u, name: file.name, size: file.size, progress: 0, note: 'Hashing file…', failed: false, awaitingChoice: false }
+            : u
+        )
+      );
+    } else {
+      setUploads((prev) => [
+        ...prev,
+        { key, name: file.name, size: file.size, progress: 0, note: 'Hashing file…', done: false, failed: false },
+      ]);
+    }
     try {
       const res = await uploadFile(file, roomId, {
         onChecking: (f) =>
           setUploads((prev) =>
             prev.map((u) => (u.key === key ? { ...u, progress: f, note: 'Hashing file…' } : u))
           ),
-        onUploadSession: ({ partSize }) =>
+        onUploadSession: () =>
           setUploads((prev) =>
-            prev.map((u) =>
-              u.key === key
-                ? { ...u, note: `Uploading in ${Math.max(1, Math.round(partSize / 1024 / 1024))} MB parts…` }
-                : u
-            )
+            prev.map((u) => (u.key === key ? { ...u, note: 'Uploading…' } : u))
           ),
         onProgress: (f) =>
-          setUploads((prev) => prev.map((u) => (u.key === key ? { ...u, progress: f } : u))),
+          setUploads((prev) =>
+            prev.map((u) => (u.key === key ? { ...u, progress: f, note: 'Uploading…' } : u))
+          ),
       });
+      const doneNote = opts?.doneNote
+        ? `${opts.doneNote} · Uploaded`
+        : res.dedup
+          ? 'Already stored. Attached without re-uploading'
+          : 'Uploaded';
       setUploads((prev) =>
         prev.map((u) =>
           u.key === key
-            ? {
-                ...u,
-                progress: 1,
-                done: true,
-                uploadId: res.uploadId,
-                note: res.dedup ? 'Already stored. Attached without re-uploading' : 'Uploaded',
-              }
+            ? { ...u, progress: 1, done: true, uploadId: res.uploadId, note: doneNote }
             : u
         )
       );
@@ -443,16 +624,82 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     }
   };
 
+  const chooseOriginal = async (key: number) => {
+    const file = choiceFilesRef.current.get(key);
+    if (!file) return;
+    choiceFilesRef.current.delete(key);
+    await startUpload(file, { reuseKey: key });
+  };
+
+  const chooseCompress = async (key: number) => {
+    const file = choiceFilesRef.current.get(key);
+    if (!file) return;
+    setUploads((prev) =>
+      prev.map((u) => (u.key === key ? { ...u, awaitingChoice: false, note: 'Compressing…' } : u))
+    );
+    try {
+      const res = await compressImage(file);
+      choiceFilesRef.current.delete(key);
+      const out = res.changed ? res.file : file;
+      await startUpload(out, {
+        reuseKey: key,
+        doneNote: res.changed
+          ? `Compressed ${fmtBytes(res.origSize ?? file.size)} → ${fmtBytes(res.finalSize ?? out.size)}`
+          : undefined,
+      });
+    } catch {
+      setUploads((prev) =>
+        prev.map((u) =>
+          u.key === key
+            ? { ...u, awaitingChoice: true, note: 'Compression failed. You can send the original instead.' }
+            : u
+        )
+      );
+    }
+  };
+
+  const cancelChoice = (key: number) => {
+    choiceFilesRef.current.delete(key);
+    setUploads((prev) => prev.filter((u) => u.key !== key));
+  };
+
   const onFiles = (list: FileList | null) => {
-    Array.from(list ?? []).forEach((f) => void startUpload(f));
+    const files = Array.from(list ?? []);
+    if (files.length === 0) return;
+    if (!roomId || !slug) {
+      onToast('Open a room before attaching files.');
+      return;
+    }
+    files.forEach((f) => {
+      if (isCompressibleImage(f)) {
+        const key = ++uploadKeyRef.current;
+        choiceFilesRef.current.set(key, f);
+        setUploads((prev) => [
+          ...prev,
+          {
+            key,
+            name: f.name,
+            size: f.size,
+            progress: 0,
+            note: `Photo · ${fmtBytes(f.size)} — compress before sending?`,
+            done: false,
+            failed: false,
+            awaitingChoice: true,
+          },
+        ]);
+      } else {
+        void startUpload(f);
+      }
+    });
   };
 
   type PendingAtt = { upload_id: number; name: string; mime: string; kind: 'file' | 'image' };
 
-  const deliver = (text: string, attachments: PendingAtt[]): boolean => {
+  const deliver = async (text: string, attachments: PendingAtt[]): Promise<boolean> => {
     if (!text && attachments.length === 0) return false;
+    const connected = await ensureConnected();
     const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
+    if (!connected || !ws || ws.readyState !== WebSocket.OPEN) {
       onToast('Not connected yet. Wait a moment and try again.');
       return false;
     }
@@ -491,11 +738,11 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     return true;
   };
 
-  const sendMessage = () => {
+  const sendMessage = async () => {
     const text = input.trim();
     const attachments = pendingRef.current;
     if (!text && attachments.length === 0) return;
-    if (!deliver(text, attachments)) return;
+    if (!(await deliver(text, attachments))) return;
     const sentUploadIds = new Set(attachments.map((a) => a.upload_id));
     setPending([]);
     setUploads((prev) => prev.filter((u) => !(u.done && u.uploadId !== undefined && sentUploadIds.has(u.uploadId))));
@@ -555,7 +802,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       const att: PendingAtt = { upload_id: uploadId, name: file.name, mime: file.type, kind: 'file' };
       setPending((prev) => prev.filter((a) => a.upload_id !== uploadId));
       setUploads((prev) => prev.filter((u) => u.uploadId !== uploadId));
-      if (!deliver('', [att])) {
+      if (!(await deliver('', [att]))) {
         setPending((prev) => [...prev, att]);
       }
     } finally {
@@ -723,7 +970,9 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
               <div key={u.key} className="m me">
                 <div className="up">
                   <div className="r">
-                    <span>{u.name}</span>
+                    <span>
+                      {u.name} · {fmtBytes(u.size)}
+                    </span>
                     <span className="pc">{Math.round(u.progress * 100)}%</span>
                   </div>
                   <div className="bar">
@@ -732,6 +981,34 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                   <div className="mu nt" style={{ marginTop: 7 }}>
                     {u.note}
                   </div>
+                  {u.awaitingChoice ? (
+                    <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ padding: '8px 14px' }}
+                        onClick={() => void chooseCompress(u.key)}
+                      >
+                        Compress
+                      </button>
+                      <button
+                        type="button"
+                        className="btn g"
+                        style={{ padding: '8px 14px' }}
+                        onClick={() => void chooseOriginal(u.key)}
+                      >
+                        Send original
+                      </button>
+                      <button
+                        type="button"
+                        className="btn g"
+                        style={{ padding: '8px 14px' }}
+                        onClick={() => cancelChoice(u.key)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               </div>
             ))}
@@ -752,7 +1029,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         id="form"
         onSubmit={(e) => {
           e.preventDefault();
-          sendMessage();
+          void sendMessage();
         }}
       >
         <button type="button" className="ib" id="att" aria-label="Attach file" onClick={() => fileRef.current?.click()}>

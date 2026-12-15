@@ -184,25 +184,53 @@ export function UserRealtimeProvider({ children }: { children: React.ReactNode }
       return;
     }
 
-    const wsUrl = process.env.REACT_APP_WS_URL || 'ws://localhost:5086';
-    const socket = new WebSocket(
-      `${wsUrl}/ws/user/?token=${encodeURIComponent(accessToken)}&client_id=${encodeURIComponent(clientId)}`
-    );
+    let disposed = false;
+    let socket: WebSocket | null = null;
+    let reconnectTimer: number | undefined;
 
-    socket.onopen = () => setConnected(true);
-    socket.onmessage = (event: MessageEvent<string>) => {
-      try {
-        const frame = decodeFrame(JSON.parse(event.data) as unknown);
-        setFrames((current) => appendFrame(current, frame));
-      } catch (error) {
-        console.error('Could not decode user WebSocket frame.', error);
-      }
+    const connect = () => {
+      if (disposed) return;
+      const wsUrl = process.env.REACT_APP_WS_URL || 'ws://localhost:5086';
+      const current = new WebSocket(
+        `${wsUrl}/ws/user/?token=${encodeURIComponent(accessToken)}&client_id=${encodeURIComponent(clientId)}`
+      );
+      socket = current;
+
+      current.onopen = () => {
+        if (!disposed) setConnected(true);
+      };
+      current.onmessage = (event: MessageEvent<string>) => {
+        try {
+          const frame = decodeFrame(JSON.parse(event.data) as unknown);
+          setFrames((framesCurrent) => appendFrame(framesCurrent, frame));
+        } catch (error) {
+          console.error('Could not decode user WebSocket frame.', error);
+        }
+      };
+      current.onclose = () => {
+        if (socket === current) socket = null;
+        if (!disposed) {
+          setConnected(false);
+          window.clearTimeout(reconnectTimer);
+          reconnectTimer = window.setTimeout(connect, 1500);
+        }
+      };
+      current.onerror = () => {
+        if (!disposed) setConnected(false);
+      };
     };
-    socket.onclose = () => setConnected(false);
-    socket.onerror = () => setConnected(false);
+
+    connect();
 
     return () => {
-      socket.close();
+      disposed = true;
+      window.clearTimeout(reconnectTimer);
+      try {
+        socket?.close();
+      } catch {
+        // ignore
+      }
+      socket = null;
       setConnected(false);
     };
   }, [accessToken, clientId, loading, user]);
