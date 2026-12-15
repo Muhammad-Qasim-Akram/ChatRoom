@@ -1151,6 +1151,12 @@ namespace ChatRoom.Api.Migrations
                         .HasDefaultValue("contacts")
                         .HasColumnName("add_to_groups");
 
+                    b.Property<bool>("AutoDownloadMedia")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("auto_download_media");
+
                     b.Property<bool>("Discoverable")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")

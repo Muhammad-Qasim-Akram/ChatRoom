@@ -11,6 +11,7 @@ public class UserSettings
     public bool NotifySounds { get; set; } = true;
     public bool NotifyDesktop { get; set; } = false;
     public bool NotifyMentionsOnly { get; set; } = false;
+    public bool AutoDownloadMedia { get; set; } = true;
     public string Theme { get; set; } = "system";   // system | light | dark
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 

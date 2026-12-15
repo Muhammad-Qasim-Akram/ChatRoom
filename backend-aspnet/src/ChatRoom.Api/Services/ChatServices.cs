@@ -2218,6 +2218,7 @@ public class SettingsService : ISettingsService
                 NotifySounds = true,
                 NotifyDesktop = false,
                 NotifyMentionsOnly = false,
+                AutoDownloadMedia = true,
                 Theme = "system",
                 UpdatedAt = DateTime.UtcNow,
             };
@@ -2233,6 +2234,7 @@ public class SettingsService : ISettingsService
             NotifySounds = settings.NotifySounds,
             NotifyDesktop = settings.NotifyDesktop,
             NotifyMentionsOnly = settings.NotifyMentionsOnly,
+            AutoDownloadMedia = settings.AutoDownloadMedia,
             Theme = settings.Theme,
             UpdatedAt = settings.UpdatedAt,
         };
@@ -2277,6 +2279,7 @@ public class SettingsService : ISettingsService
         if (req.NotifySounds is not null) settings.NotifySounds = req.NotifySounds.Value;
         if (req.NotifyDesktop is not null) settings.NotifyDesktop = req.NotifyDesktop.Value;
         if (req.NotifyMentionsOnly is not null) settings.NotifyMentionsOnly = req.NotifyMentionsOnly.Value;
+        if (req.AutoDownloadMedia is not null) settings.AutoDownloadMedia = req.AutoDownloadMedia.Value;
 
         settings.UpdatedAt = DateTime.UtcNow;
         await _db.SaveChangesAsync(ct);

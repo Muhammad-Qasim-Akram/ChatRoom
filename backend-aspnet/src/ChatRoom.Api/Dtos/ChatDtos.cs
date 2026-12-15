@@ -99,6 +99,7 @@ public class UserSettingsDto
     public bool NotifySounds { get; set; }
     public bool NotifyDesktop { get; set; }
     public bool NotifyMentionsOnly { get; set; }
+    public bool AutoDownloadMedia { get; set; }
     public string Theme { get; set; } = "system";
     public DateTime UpdatedAt { get; set; }
 }
@@ -160,6 +161,7 @@ public class UpdateSettingsRequest
     public bool? NotifySounds { get; set; }
     public bool? NotifyDesktop { get; set; }
     public bool? NotifyMentionsOnly { get; set; }
+    public bool? AutoDownloadMedia { get; set; }
     public string? Theme { get; set; }
 }
 

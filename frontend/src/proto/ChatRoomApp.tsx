@@ -1393,6 +1393,7 @@ export default function ChatRoomApp() {
           onToast={toast}
           onReadUpTo={onReadUpTo}
           onProfileClick={(u) => openProfile(u)}
+          autoDownloadMedia={userSettings?.auto_download_media !== false}
         />
       </section>
 
@@ -2092,6 +2093,7 @@ interface SettingsFormState {
   notify_sounds: boolean;
   notify_desktop: boolean;
   notify_mentions_only: boolean;
+  auto_download_media: boolean;
 }
 
 function SettingsDialog({
@@ -2129,6 +2131,7 @@ function SettingsDialog({
     notify_sounds: true,
     notify_desktop: false,
     notify_mentions_only: false,
+    auto_download_media: true,
   });
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
@@ -2159,6 +2162,7 @@ function SettingsDialog({
           notify_sounds: !!s.notify_sounds,
           notify_desktop: !!s.notify_desktop,
           notify_mentions_only: !!s.notify_mentions_only,
+          auto_download_media: s.auto_download_media !== false,
         });
       } catch {
         // keep defaults
@@ -2179,7 +2183,7 @@ function SettingsDialog({
     setForm((prev) => ({ ...prev, [key]: value }));
 
   const toggle = (
-    key: 'discoverable' | 'require_message_approval' | 'show_online' | 'read_receipts' | 'notify_sounds' | 'notify_desktop' | 'notify_mentions_only',
+    key: 'discoverable' | 'require_message_approval' | 'show_online' | 'read_receipts' | 'notify_sounds' | 'notify_desktop' | 'notify_mentions_only' | 'auto_download_media',
     title: string,
     desc?: string
   ) => (
@@ -2273,6 +2277,7 @@ function SettingsDialog({
         notify_sounds: form.notify_sounds,
         notify_desktop: form.notify_desktop,
         notify_mentions_only: form.notify_mentions_only,
+        auto_download_media: form.auto_download_media,
         theme: themeChoice,
       });
       onSettingsLoaded(settingsRes.data);
@@ -2384,6 +2389,11 @@ function SettingsDialog({
         {toggle('notify_sounds', 'Sounds')}
         {toggle('notify_desktop', 'Desktop notifications')}
         {toggle('notify_mentions_only', 'Mentions only', 'Only notify you when someone mentions you.')}
+      </div>
+
+      <div className="sec">
+        <h3>Media</h3>
+        {toggle('auto_download_media', 'Auto-download media', 'Download videos and voice notes automatically. When off, tap the download button on a file to fetch it.')}
       </div>
 
       <div className="sec">

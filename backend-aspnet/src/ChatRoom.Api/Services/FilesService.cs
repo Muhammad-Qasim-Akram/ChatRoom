@@ -436,6 +436,22 @@ public class FilesService : IFileService
                 throw new ApiErrorException(StatusCodes.Status400BadRequest, "possession check failed");
         }
 
+        // Self-heal stale classifications: rows stored before a detector fix
+        // (e.g. videos saved as audio/mp4) are re-detected on dedup re-use so
+        // every later attachment of this content gets the correct mime.
+        try
+        {
+            var (detected, _) = await ReadHeaderAsync(file.StorageKey, ct);
+            if (!string.Equals(detected, file.DetectedMime, StringComparison.Ordinal)
+                && !MagicNumbers.IsBlocked(detected, upload.OriginalName))
+            {
+                file.DetectedMime = detected;
+                upload.DetectedMime = detected;
+            }
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { /* keep the stored mime when re-detection fails */ }
+
         upload.Status = FileUploadStatus.Completed;
         await _db.SaveChangesAsync(ct);
     }

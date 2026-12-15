@@ -87,6 +87,7 @@ public class UserSettingsConfiguration : IEntityTypeConfiguration<UserSettings>
         b.Property(s => s.NotifySounds).HasColumnName("notify_sounds").HasDefaultValue(true);
         b.Property(s => s.NotifyDesktop).HasColumnName("notify_desktop").HasDefaultValue(false);
         b.Property(s => s.NotifyMentionsOnly).HasColumnName("notify_mentions_only").HasDefaultValue(false);
+        b.Property(s => s.AutoDownloadMedia).HasColumnName("auto_download_media").HasDefaultValue(true);
         b.Property(s => s.Theme).HasColumnName("theme").HasMaxLength(20).HasDefaultValue("system");
         b.Property(s => s.UpdatedAt).HasColumnName("updated_at");
 

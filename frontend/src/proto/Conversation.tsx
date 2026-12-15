@@ -71,6 +71,7 @@ interface ConversationProps {
   onToast: (text: string) => void;
   onReadUpTo: (slug: string, upToId: number) => void;
   onProfileClick?: (username: string) => void;
+  autoDownloadMedia?: boolean;
 }
 
 function fmtTime(ts: string): string {
@@ -130,234 +131,455 @@ async function saveAttachment(attachment: VMAttachment): Promise<void> {
   }
 }
 
-function VoiceNote({ attachment }: { attachment: VMAttachment }) {
+const VOICE_SPEEDS = [1, 1.5, 2];
+const VOICE_RING_C = 2 * Math.PI * 21;
+const VOICE_CALM =
+  typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+let activeVoice: { pause: () => void } | null = null;
+
+function VoiceNote({ attachment, autoDownload = true }: { attachment: VMAttachment; autoDownload?: boolean }) {
+  const noun = attachment.kind === 'voice' ? 'voice message' : 'audio file';
+  const peaks = React.useMemo<number[]>(() => {
+    const wave = (attachment.meta?.waveform ?? []).filter((v) => Number.isFinite(v));
+    if (wave.length >= 8) return wave.map((v) => Math.max(0, Math.min(255, Math.round(v))));
+    const n =
+      typeof window !== 'undefined' && window.matchMedia('(max-width: 480px)').matches ? 42 : 54;
+    return Array.from({ length: n }, (_, i) => {
+      const v =
+        (0.3 + 0.7 * Math.abs(Math.sin(i * 1.7 + attachment.id * 0.37))) *
+        (0.55 + 0.45 * Math.sin(i * 0.31 + attachment.id));
+      return Math.round(Math.max(0.06, Math.min(1, v)) * 255);
+    });
+  }, [attachment.id, attachment.meta]);
+
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const waveRef = useRef<HTMLSpanElement | null>(null);
-  const seekingRef = useRef(false);
+  const urlRef = useRef<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const waveElRef = useRef<HTMLDivElement | null>(null);
+  const barRefs = useRef<(HTMLElement | null)[]>([]);
+  const ctxRef = useRef<AudioContext | null>(null);
+  const anRef = useRef<AnalyserNode | null>(null);
+  const ampBufRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const boundRef = useRef<HTMLAudioElement | null>(null);
+  const rafRef = useRef(0);
+  const pulseRef = useRef(-1);
+  const apiRef = useRef<{ pause: () => void }>({ pause: () => undefined });
+  const posRef = useRef(0);
+  const dlRef = useRef(0);
+  const durationRef = useRef(attachment.meta?.duration_ms ? attachment.meta.duration_ms / 1000 : 0);
+  const playingRef = useRef(false);
+  const scrubRef = useRef(false);
+  const wantPlayRef = useRef(false);
+  const speedIdxRef = useRef(0);
+  const peaksRef = useRef(peaks);
+  peaksRef.current = peaks;
+
+  const [dl, setDl] = useState(0);
+  const [pos, setPos] = useState(0);
+  const [done, setDone] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [playing, setPlaying] = useState(false);
-  const [duration, setDuration] = useState(0);
-  const [currentTime, setCurrentTime] = useState(0);
-  const bars = React.useMemo(
-    () =>
-      Array.from(
-        {
-          length:
-            typeof window !== 'undefined' && window.matchMedia('(max-width: 480px)').matches ? 22 : 34,
-        },
-        (_, i) => ({
-          h: 6 + Math.abs(Math.sin(i * 1.7 + attachment.id)) * 20,
-          i,
-        })
-      ),
-    [attachment.id]
-  );
-  const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
+  const [scrub, setScrub] = useState(false);
+  const [wantPlay, setWantPlay] = useState(false);
+  const [speedIdx, setSpeedIdx] = useState(0);
+  const [duration, setDuration] = useState(durationRef.current);
+  const [tipFrac, setTipFrac] = useState(0);
+  const [srText, setSrText] = useState('');
 
-  useEffect(() => {
-    let cancelled = false;
-    let audio: HTMLAudioElement | null = null;
-    if (attachment.id > 0) {
-      getDownloadUrl(attachment.id)
-        .then((res) => {
-          if (cancelled) return;
-          audio = new Audio(res.url);
-          audio.preload = 'metadata';
-          let fixingDuration = false;
-          audio.onloadedmetadata = () => {
-            if (!audio) return;
-            if (Number.isFinite(audio.duration)) {
-              setDuration(audio.duration);
-              setCurrentTime(audio.currentTime ?? 0);
-            } else {
-              // MediaRecorder webm in Chrome reports Infinity until the real
-              // end is seeked to; jumping far past the end forces the browser
-              // to reveal the true duration via durationchange.
-              fixingDuration = true;
-              audio.currentTime = 1e7;
-            }
-          };
-          audio.ondurationchange = () => {
-            if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
-            setDuration(audio.duration);
-            if (fixingDuration) {
-              fixingDuration = false;
-              audio.currentTime = 0;
-              setCurrentTime(0);
-            }
-          };
-          audio.ontimeupdate = () => {
-            if (!seekingRef.current) setCurrentTime(audio?.currentTime ?? 0);
-          };
-          audio.onplay = () => setPlaying(true);
-          audio.onpause = () => setPlaying(false);
-          audio.onended = () => {
-            setPlaying(false);
-            setCurrentTime((prev) => {
-              const d = audio?.duration ?? 0;
-              return Number.isFinite(d) && d > 0 ? d : prev;
-            });
-          };
-          audioRef.current = audio;
-        })
-        .catch(() => undefined);
-    }
-    return () => {
-      cancelled = true;
-      audio?.pause();
-      if (audioRef.current === audio) audioRef.current = null;
-    };
-  }, [attachment.id]);
-
-  // Keep the playhead and elapsed label locked to the audio clock while playing.
-  useEffect(() => {
-    if (!playing) return;
-    let raf = 0;
-    const tick = () => {
-      const a = audioRef.current;
-      if (a && !seekingRef.current) setCurrentTime(a.currentTime);
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [playing]);
-
-  const toggle = () => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    if (playing) {
-      audio.pause();
-      setPlaying(false);
-    } else {
-      setPlaying(true);
-      void audio.play().catch(() => setPlaying(false));
-    }
+  const setPosBoth = (f: number) => {
+    posRef.current = f;
+    setPos(f);
+  };
+  const setDlBoth = (f: number) => {
+    dlRef.current = f;
+    setDl(f);
+  };
+  const setDurationBoth = (d: number) => {
+    durationRef.current = d;
+    setDuration(d);
+  };
+  const setPlayingBoth = (v: boolean) => {
+    playingRef.current = v;
+    setPlaying(v);
+  };
+  const setScrubBoth = (v: boolean) => {
+    scrubRef.current = v;
+    setScrub(v);
+  };
+  const setWantPlayBoth = (v: boolean) => {
+    wantPlayRef.current = v;
+    setWantPlay(v);
   };
 
-  const seekToFraction = (fraction: number) => {
+  function pauseInternal() {
+    audioRef.current?.pause();
+    setPlayingBoth(false);
+    cancelAnimationFrame(rafRef.current);
+    if (pulseRef.current >= 0) {
+      const prev = barRefs.current[pulseRef.current];
+      if (prev) prev.style.transform = '';
+      pulseRef.current = -1;
+    }
+  }
+  apiRef.current.pause = pauseInternal;
+
+  function ensureElement(): HTMLAudioElement {
+    if (!audioRef.current) {
+      const a = new Audio();
+      a.preload = 'auto';
+      a.onended = () => {
+        pauseInternal();
+        setPosBoth(0);
+        a.currentTime = 0;
+      };
+      a.onloadedmetadata = () => {
+        if (Number.isFinite(a.duration) && a.duration > 0) {
+          setDurationBoth(a.duration);
+        } else {
+          // MediaRecorder webm reports Infinity until the real end is
+          // seeked to; jumping far past it forces durationchange.
+          a.currentTime = 1e7;
+        }
+      };
+      a.ondurationchange = () => {
+        if (Number.isFinite(a.duration) && a.duration > 0) setDurationBoth(a.duration);
+      };
+      a.onerror = () => {
+        if (urlRef.current) setFailed(true);
+      };
+      audioRef.current = a;
+    }
+    return audioRef.current;
+  }
+
+  function startLoop() {
+    cancelAnimationFrame(rafRef.current);
+    const tick = () => {
+      rafRef.current = requestAnimationFrame(tick);
+      const audio = audioRef.current;
+      if (!audio || !playingRef.current) return;
+      if (!scrubRef.current && Number.isFinite(audio.duration) && audio.duration > 0) {
+        setPosBoth(Math.min(1, audio.currentTime / audio.duration));
+      }
+      const an = anRef.current;
+      if (an && !VOICE_CALM) {
+        if (!ampBufRef.current) ampBufRef.current = new Uint8Array(an.fftSize);
+        const buf = ampBufRef.current;
+        an.getByteTimeDomainData(buf);
+        let s = 0;
+        for (let j = 0; j < buf.length; j += 1) {
+          const dv = (buf[j] - 128) / 128;
+          s += dv * dv;
+        }
+        const amp = Math.sqrt(s / buf.length);
+        const idx = Math.floor(posRef.current * peaksRef.current.length);
+        if (pulseRef.current >= 0 && pulseRef.current !== idx) {
+          const prev = barRefs.current[pulseRef.current];
+          if (prev) prev.style.transform = '';
+        }
+        const bar = barRefs.current[idx];
+        if (bar) {
+          bar.style.transform = `scaleY(${1 + Math.min(1, amp * 3) * 0.7})`;
+          pulseRef.current = idx;
+        }
+      }
+    };
+    rafRef.current = requestAnimationFrame(tick);
+  }
+
+  async function playInternal() {
+    const audio = ensureElement();
+    if (activeVoice && activeVoice !== apiRef.current) activeVoice.pause();
+    activeVoice = apiRef.current;
+    try {
+      if (!ctxRef.current) {
+        const AC =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AC) {
+          ctxRef.current = new AC();
+          anRef.current = ctxRef.current.createAnalyser();
+          anRef.current.fftSize = 256;
+          anRef.current.connect(ctxRef.current.destination);
+        }
+      }
+      if (ctxRef.current && anRef.current && boundRef.current !== audio) {
+        const src = ctxRef.current.createMediaElementSource(audio);
+        src.connect(anRef.current);
+        boundRef.current = audio;
+      }
+      await ctxRef.current?.resume();
+    } catch {
+      // Play without the analyser if WebAudio is unavailable.
+    }
+    audio.playbackRate = VOICE_SPEEDS[speedIdxRef.current];
+    if (posRef.current >= 0.999) setPosBoth(0);
+    const d = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : durationRef.current;
+    audio.currentTime = posRef.current * d;
+    try {
+      await audio.play();
+    } catch {
+      setPlayingBoth(false);
+      return;
+    }
+    setPlayingBoth(true);
+    startLoop();
+  }
+
+  function startDownload() {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setFailed(false);
+    setDone(false);
+    setDlBoth(0);
+    setPosBoth(0);
+    audioRef.current?.pause();
+    setPlayingBoth(false);
+    void (async () => {
+      try {
+        const res = await getDownloadUrl(attachment.id);
+        const resp = await fetch(res.url, { signal: ctrl.signal });
+        if (!resp.ok || !resp.body) throw new Error(`Download failed (${resp.status})`);
+        const total = Number(resp.headers.get('Content-Length') ?? attachment.size ?? 0);
+        const reader = resp.body.getReader();
+        const chunks: Uint8Array<ArrayBuffer>[] = [];
+        let received = 0;
+        let saidQ = 0;
+        for (;;) {
+          const { done: end, value } = await reader.read();
+          if (end) break;
+          const copy = new Uint8Array(value.length);
+          copy.set(value);
+          chunks.push(copy);
+          received += value.length;
+          if (total > 0) {
+            const f = Math.min(1, received / total);
+            setDlBoth(f);
+            const q = Math.floor(f * 4);
+            if (q > saidQ) {
+              saidQ = q;
+              setSrText(q < 4 ? `Downloading ${q * 25}%` : `${noun} ready`);
+            }
+          } else {
+            setDlBoth(0.5);
+          }
+        }
+        const blob = new Blob(chunks, { type: attachment.mime || 'audio/webm' });
+        if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+        urlRef.current = URL.createObjectURL(blob);
+        ensureElement().src = urlRef.current;
+        setDlBoth(1);
+        setDone(true);
+        setSrText(`${noun} ready`);
+        if (wantPlayRef.current) {
+          setWantPlayBoth(false);
+          void playInternal();
+        }
+      } catch {
+        if (ctrl.signal.aborted) return;
+        setFailed(true);
+      }
+    })();
+  }
+
+  const seekTo = (fraction: number) => {
+    const clamped = Math.max(0, Math.min(fraction, dlRef.current));
+    setPosBoth(clamped);
     const audio = audioRef.current;
-    if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
-    const clamped = Math.max(0, Math.min(1, fraction));
-    const t = clamped * audio.duration;
-    audio.currentTime = t;
-    setCurrentTime(t);
+    const d =
+      audio && Number.isFinite(audio.duration) && audio.duration > 0
+        ? audio.duration
+        : durationRef.current;
+    if (audio && d > 0) audio.currentTime = clamped * d;
   };
 
   const seekFromClientX = (clientX: number) => {
-    const el = waveRef.current;
+    const el = waveElRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0) return;
-    seekToFraction((clientX - rect.left) / rect.width);
+    const f = Math.max(0, Math.min((clientX - rect.left) / rect.width, dlRef.current));
+    setTipFrac(f);
+    seekTo(f);
   };
 
+  const onPlayButton = () => {
+    if (attachment.id <= 0) return;
+    if (failed) {
+      startDownload();
+      return;
+    }
+    if (!done) {
+      const v = !wantPlayRef.current;
+      setWantPlayBoth(v);
+      if (v && dlRef.current <= 0) startDownload();
+      return;
+    }
+    if (playingRef.current) pauseInternal();
+    else void playInternal();
+  };
+
+  const onWaveKeyDown = (e: React.KeyboardEvent) => {
+    const d = durationRef.current;
+    let f: number | null = null;
+    if (e.key === 'ArrowRight') f = posRef.current + (d > 0 ? 5 / d : 0.05);
+    else if (e.key === 'ArrowLeft') f = posRef.current - (d > 0 ? 5 / d : 0.05);
+    else if (e.key === 'Home') f = 0;
+    else if (e.key === 'End') f = dlRef.current;
+    else if (e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault();
+      onPlayButton();
+      return;
+    }
+    if (f === null) return;
+    e.preventDefault();
+    seekTo(f);
+  };
+
+  const onSpeedClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const next = (speedIdxRef.current + 1) % VOICE_SPEEDS.length;
+    speedIdxRef.current = next;
+    setSpeedIdx(next);
+    if (audioRef.current) audioRef.current.playbackRate = VOICE_SPEEDS[next];
+  };
+
+  useEffect(() => {
+    if (autoDownload && attachment.id > 0) startDownload();
+  }, [autoDownload, attachment.id]);
+
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+      cancelAnimationFrame(rafRef.current);
+      audioRef.current?.pause();
+      if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+      if (activeVoice === apiRef.current) activeVoice = null;
+    },
+    []
+  );
+
+  const rootLabel =
+    failed ? 'Download failed. Retry' : playing ? `Pause ${noun}` : `Play ${noun}, ${fmtDuration(duration)}`;
+  const timeLabel = fmtDuration(playing || scrub || pos > 0 ? pos * duration : duration);
+  const barCount = peaks.length;
+
   return (
-    <div className={`vn${playing ? ' go' : ''}`} role="group" aria-label="Voice note">
-      <span
-        className="pl"
-        role="button"
-        tabIndex={0}
-        aria-label={playing ? 'Pause voice note' : 'Play voice note'}
-        onClick={toggle}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            toggle();
-          }
-        }}
-      >
-        <svg className="ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-          {playing ? (
-            <path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" />
-          ) : (
-            <path d="M8 5v14l11-7z" />
-          )}
+    <div
+      className={`vn${done && !failed ? ' done' : ''}${failed ? ' err' : ''}${scrub ? ' scrub' : ''}${
+        wantPlay && !done ? ' queued' : ''
+      }`}
+      role="group"
+      aria-label={`${noun[0].toUpperCase()}${noun.slice(1)}, ${fmtDuration(duration)}`}
+    >
+      <div className="rw">
+        <svg className="ring" viewBox="0 0 48 48" aria-hidden="true">
+          <circle className="trk" cx="24" cy="24" r="21" />
+          <circle
+            className="prg"
+            cx="24"
+            cy="24"
+            r="21"
+            strokeDasharray={VOICE_RING_C}
+            strokeDashoffset={VOICE_RING_C * (1 - dl)}
+          />
         </svg>
-      </span>
-      <span
-        ref={waveRef}
-        className="wv"
-        role="slider"
-        tabIndex={0}
-        aria-label="Seek voice note"
-        aria-valuemin={0}
-        aria-valuemax={Math.round(duration)}
-        aria-valuenow={Math.round(currentTime)}
-        aria-valuetext={`${fmtDuration(currentTime)} of ${fmtDuration(duration)}`}
-        style={{ cursor: 'pointer', touchAction: 'none' }}
-        onPointerDown={(e) => {
-          seekingRef.current = true;
-          e.currentTarget.setPointerCapture(e.pointerId);
-          seekFromClientX(e.clientX);
-        }}
-        onPointerMove={(e) => {
-          if (seekingRef.current) seekFromClientX(e.clientX);
-        }}
-        onPointerUp={() => {
-          seekingRef.current = false;
-        }}
-        onPointerCancel={() => {
-          seekingRef.current = false;
-        }}
-        onKeyDown={(e) => {
-          const audio = audioRef.current;
-          if (!audio) return;
-          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-            e.preventDefault();
-            const delta = e.key === 'ArrowRight' ? 5 : -5;
-            const t = Math.max(0, Math.min(audio.duration || 0, audio.currentTime + delta));
-            audio.currentTime = t;
-            setCurrentTime(t);
-          }
-        }}
-      >
-        {bars.map((b) => {
-          const played = progress > 0 && (b.i + 1) / bars.length <= progress;
-          const atPlayhead = playing && Math.abs((b.i + 0.5) / bars.length - progress) < 0.5 / bars.length;
-          return (
-            <i
-              key={b.i}
-              className={`${played ? 'played' : ''}${atPlayhead ? ' at' : ''}`}
-              style={{ '--h': `${b.h}px`, '--i': b.i } as React.CSSProperties}
-            />
-          );
-        })}
-      </span>
-      <span className="tm">
-        {fmtDuration(currentTime)} / {fmtDuration(duration)}
-      </span>
-      <span className="attbtns vnbtns">
-        <button
-          type="button"
-          className="attbtn"
-          aria-label="Download voice note"
-          disabled={attachment.id <= 0}
-          onClick={(e) => {
-            e.stopPropagation();
-            void downloadAttachment(attachment);
-          }}
-        >
-          Download
+        <button type="button" className="vb" aria-label={rootLabel} onClick={onPlayButton}>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            {failed ? (
+              <path
+                d="M20 12a8 8 0 1 1-2.4-5.7M20 4v5h-5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            ) : playing ? (
+              <path d="M8 6h3.2v12H8zM12.8 6H16v12h-3.2z" />
+            ) : (
+              <path d="M9 6.5v11l9-5.5z" />
+            )}
+          </svg>
         </button>
-        <button
-          type="button"
-          className="attbtn"
-          aria-label="Save voice note"
-          disabled={attachment.id <= 0}
-          onClick={(e) => {
-            e.stopPropagation();
-            void saveAttachment(attachment);
+      </div>
+      <div className="mid">
+        <div
+          ref={waveElRef}
+          className="wv"
+          role="slider"
+          tabIndex={0}
+          aria-label={`Seek ${noun}`}
+          aria-valuemin={0}
+          aria-valuemax={Math.round(duration)}
+          aria-valuenow={Math.round(pos * duration)}
+          aria-valuetext={`${fmtDuration(pos * duration)} of ${fmtDuration(duration)}`}
+          onPointerDown={(e) => {
+            setScrubBoth(true);
+            e.currentTarget.setPointerCapture(e.pointerId);
+            seekFromClientX(e.clientX);
           }}
+          onPointerMove={(e) => {
+            if (scrubRef.current) seekFromClientX(e.clientX);
+          }}
+          onPointerUp={() => setScrubBoth(false)}
+          onPointerCancel={() => setScrubBoth(false)}
+          onKeyDown={onWaveKeyDown}
         >
-          Save
-        </button>
-      </span>
+          {peaks.map((v, i) => {
+            const cls = i < Math.floor(pos * barCount) ? 'p' : i < Math.floor(dl * barCount) ? 'd' : '';
+            return (
+              <i
+                key={i}
+                ref={(el) => {
+                  barRefs.current[i] = el;
+                }}
+                className={cls}
+                style={{ '--h': `${Math.max(12, (v / 255) * 100)}%` } as React.CSSProperties}
+              />
+            );
+          })}
+          <span className="head" style={{ left: `${pos * 100}%` }} />
+          <span className="tip" style={{ left: `${tipFrac * 100}%` }}>
+            {fmtDuration(tipFrac * duration)}
+          </span>
+        </div>
+        <div className="vrow">
+          <span className="tm">{timeLabel}</span>
+          <button
+            type="button"
+            className="sp"
+            aria-label={`Playback speed ${VOICE_SPEEDS[speedIdx]}×`}
+            onClick={onSpeedClick}
+          >
+            {VOICE_SPEEDS[speedIdx]}×
+          </button>
+          <span className="sr" aria-live="polite">
+            {srText}
+          </span>
+        </div>
+      </div>
     </div>
   );
 }
 
-function FileAttachment({ attachment }: { attachment: VMAttachment }) {
+const DownloadIcon = (
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M12 4v11m0 0l-4-4m4 4l4-4M4.5 19.5h15" />
+  </svg>
+);
+const SaveIcon = (
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M7 4h10v16l-5-3.6L7 20z" />
+  </svg>
+);
+
+function FileAttachment({ attachment, autoDownload = true }: { attachment: VMAttachment; autoDownload?: boolean }) {
   const [thumb, setThumb] = useState<string | null>(null);
   const [mediaSrc, setMediaSrc] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const srcRetryRef = useRef(false);
   const mime = attachment.mime ?? '';
   const isImage = attachment.kind === 'image' || mime.startsWith('image/');
   const isVideo = mime.startsWith('video/');
@@ -377,7 +599,7 @@ function FileAttachment({ attachment }: { attachment: VMAttachment }) {
   }, [attachment.id, isImage]);
 
   useEffect(() => {
-    if ((!isVideo && !isAudio) || attachment.id <= 0) return;
+    if (!autoDownload || (!isVideo && !isAudio) || attachment.id <= 0) return;
     let cancelled = false;
     getDownloadUrl(attachment.id)
       .then((res) => {
@@ -387,13 +609,43 @@ function FileAttachment({ attachment }: { attachment: VMAttachment }) {
     return () => {
       cancelled = true;
     };
-  }, [attachment.id, isVideo, isAudio]);
+  }, [attachment.id, isVideo, isAudio, autoDownload]);
 
   const open = () => {
     if (attachment.id <= 0) return;
     getDownloadUrl(attachment.id)
       .then((res) => window.open(res.url, '_blank', 'noopener'))
       .catch(() => undefined);
+  };
+
+  // Presigned URLs expire after a few minutes; refresh the src once on error
+  // so long-open rooms keep playing instead of showing a dead player.
+  const refreshMediaSrc = () => {
+    if (srcRetryRef.current || attachment.id <= 0) return;
+    if (mediaSrc && mediaSrc.startsWith('blob:')) return;
+    srcRetryRef.current = true;
+    getDownloadUrl(attachment.id)
+      .then((res) => setMediaSrc(res.url))
+      .catch(() => undefined);
+  };
+
+  const fetchIntoPlayer = async () => {
+    if (attachment.id <= 0 || downloading) return;
+    setDownloading(true);
+    try {
+      const blob = await fetchDownloadBlob(attachment.id);
+      saveBlobAs(blob, attachment.name);
+      setMediaSrc(URL.createObjectURL(blob));
+    } catch {
+      try {
+        const res = await getDownloadUrl(attachment.id);
+        setMediaSrc(res.url);
+      } catch {
+        // Best effort only.
+      }
+    } finally {
+      setDownloading(false);
+    }
   };
 
   return (
@@ -407,13 +659,49 @@ function FileAttachment({ attachment }: { attachment: VMAttachment }) {
         />
       ) : null}
       {isVideo && mediaSrc ? (
-        <video
-          src={mediaSrc}
-          controls
-          preload="metadata"
-          playsInline
-          onClick={(e) => e.stopPropagation()}
-        />
+        <div className="vidwrap">
+          <video
+            src={mediaSrc}
+            controls
+            preload="metadata"
+            playsInline
+            onClick={(e) => e.stopPropagation()}
+            onError={refreshMediaSrc}
+          />
+          <span className="vidtools">
+            <button
+              type="button"
+              className="vidbtn"
+              aria-label="Save video"
+              title="Save video"
+              disabled={attachment.id <= 0}
+              onClick={(e) => {
+                e.stopPropagation();
+                void saveAttachment(attachment);
+              }}
+            >
+              {SaveIcon}
+            </button>
+          </span>
+        </div>
+      ) : null}
+      {isVideo && !mediaSrc && !autoDownload ? (
+        <div className="vidplaceholder">
+          <button
+            type="button"
+            className="vidbtn big"
+            aria-label="Download video"
+            title="Download video"
+            disabled={downloading || attachment.id <= 0}
+            onClick={(e) => {
+              e.stopPropagation();
+              void fetchIntoPlayer();
+            }}
+          >
+            {DownloadIcon}
+          </button>
+          <span className="vidnm">{attachment.name}</span>
+        </div>
       ) : null}
       {isAudio && mediaSrc ? (
         <audio
@@ -421,6 +709,7 @@ function FileAttachment({ attachment }: { attachment: VMAttachment }) {
           controls
           preload="metadata"
           onClick={(e) => e.stopPropagation()}
+          onError={refreshMediaSrc}
         />
       ) : null}
       <button
@@ -435,35 +724,53 @@ function FileAttachment({ attachment }: { attachment: VMAttachment }) {
         {attachment.name}
         {attachment.size ? ` · ${Math.max(1, Math.round(attachment.size / 1024))} KB` : ''}
       </button>
-      <span className="attbtns">
-        <button
-          type="button"
-          className="attbtn"
-          disabled={attachment.id <= 0}
-          onClick={(e) => {
-            e.stopPropagation();
-            void downloadAttachment(attachment);
-          }}
-        >
-          Download
-        </button>
-        <button
-          type="button"
-          className="attbtn"
-          disabled={attachment.id <= 0}
-          onClick={(e) => {
-            e.stopPropagation();
-            void saveAttachment(attachment);
-          }}
-        >
-          Save
-        </button>
-      </span>
+      {!isVideo ? (
+        isAudio && !mediaSrc ? (
+          <span className="attbtns">
+            <button
+              type="button"
+              className="attbtn"
+              disabled={downloading || attachment.id <= 0}
+              onClick={(e) => {
+                e.stopPropagation();
+                void fetchIntoPlayer();
+              }}
+            >
+              {downloading ? 'Downloading…' : 'Download'}
+            </button>
+          </span>
+        ) : (
+          <span className="attbtns">
+            <button
+              type="button"
+              className="attbtn"
+              disabled={attachment.id <= 0}
+              onClick={(e) => {
+                e.stopPropagation();
+                void downloadAttachment(attachment);
+              }}
+            >
+              Download
+            </button>
+            <button
+              type="button"
+              className="attbtn"
+              disabled={attachment.id <= 0}
+              onClick={(e) => {
+                e.stopPropagation();
+                void saveAttachment(attachment);
+              }}
+            >
+              Save
+            </button>
+          </span>
+        )
+      ) : null}
     </div>
   );
 }
 
-export default function Conversation({ slug, roomId, roomName, meUsername, onToast, onReadUpTo, onProfileClick }: ConversationProps) {
+export default function Conversation({ slug, roomId, roomName, meUsername, onToast, onReadUpTo, onProfileClick, autoDownloadMedia = true }: ConversationProps) {
   const { accessToken } = useAuth();
   const [messages, setMessages] = useState<VM[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1238,8 +1545,12 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
 
   const renderMessage = (m: VM) => {
     const mine = m.sender_username === meUsername;
-    const voiceAtts = m.attachments.filter((a) => a.kind === 'voice');
-    const otherAtts = m.attachments.filter((a) => a.kind !== 'voice');
+    const voiceAtts = m.attachments.filter(
+      (a) => a.kind === 'voice' || (a.mime ?? '').startsWith('audio/')
+    );
+    const otherAtts = m.attachments.filter(
+      (a) => a.kind !== 'voice' && !(a.mime ?? '').startsWith('audio/')
+    );
     const time = fmtTime(m.timestamp);
     const label = mine ? (m.pending ? 'Sending…' : `Sent · ${time}`) : `${m.sender_username} · ${time}`;
     const groups: { emoji: string; users: string[] }[] = [];
@@ -1334,7 +1645,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
               {m.content}
               <span className="attlist">
                 {otherAtts.map((a) => (
-                  <FileAttachment key={a.id} attachment={a} />
+                  <FileAttachment key={a.id} attachment={a} autoDownload={autoDownloadMedia} />
                 ))}
               </span>
             </div>
@@ -1342,13 +1653,13 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         ) : otherAtts.length > 0 ? (
           <div className="b">
             {otherAtts.map((a) => (
-              <FileAttachment key={a.id} attachment={a} />
+              <FileAttachment key={a.id} attachment={a} autoDownload={autoDownloadMedia} />
             ))}
           </div>
         ) : null}
         {voiceAtts.map((a) => (
           <React.Fragment key={a.id}>
-            <VoiceNote attachment={a} />
+            <VoiceNote key={a.id} attachment={a} autoDownload={autoDownloadMedia} />
           </React.Fragment>
         ))}
         {groups.length > 0 ? (
@@ -1402,6 +1713,9 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   ).length;
   const skippedSelectedCount = selectedIds.length - ownSelectedCount;
   const ctxMessage = ctx ? messages.find((m) => m.id === ctx.id) : undefined;
+  const ctxSaveAtt = ctxMessage
+    ? ctxMessage.attachments.find((a) => a.kind === 'voice') ?? ctxMessage.attachments[0]
+    : undefined;
 
   return (
     <>
@@ -1733,6 +2047,23 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                     <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
                   </svg>
                   Copy text
+                </button>
+              ) : null}
+              {ctxSaveAtt ? (
+                <button
+                  type="button"
+                  className="ctxitem"
+                  role="menuitem"
+                  onClick={() => {
+                    const att = ctxSaveAtt;
+                    setCtx(null);
+                    void saveAttachment(att);
+                  }}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 4v11m0 0l-4-4m4 4l4-4M4.5 19.5h15" />
+                  </svg>
+                  {ctxSaveAtt.kind === 'voice' ? 'Save voice note' : 'Save attachment'}
                 </button>
               ) : null}
               {ctxMessage.sender_username === meUsername ? (

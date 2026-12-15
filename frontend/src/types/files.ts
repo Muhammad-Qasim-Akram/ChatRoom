@@ -78,7 +78,8 @@ export interface AttachmentDto {
   name: string;
   size: number;
   mime: string;
-  kind: AttachmentKind; // "file" | "image"
+  kind: AttachmentKind; // "file" | "image" | "voice"
+  meta?: { duration_ms?: number; waveform?: number[] } | null;
 }
 
 // File status values referenced by the backend (StoredFileStatus / FileUploadStatus).

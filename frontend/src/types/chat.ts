@@ -182,6 +182,7 @@ export interface UserSettingsDto {
   notify_sounds: boolean;
   notify_desktop: boolean;
   notify_mentions_only: boolean;
+  auto_download_media: boolean;
   theme: string;
   updated_at: string;
 }
@@ -226,5 +227,6 @@ export interface UpdateSettingsRequest {
   notify_sounds?: boolean | null;
   notify_desktop?: boolean | null;
   notify_mentions_only?: boolean | null;
+  auto_download_media?: boolean | null;
   theme?: string | null;
 }

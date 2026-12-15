@@ -63,9 +63,19 @@ h1,h2,h3,.d{font-family:'Bricolage Grotesque',Figtree,sans-serif}
 .attbtn{font-size:12px;font-weight:600;padding:4px 10px;border-radius:99px;border:1px solid var(--ln);color:inherit;background:transparent;cursor:pointer}
 .attbtn:hover{background:var(--hov)}
 .attbtn:disabled{opacity:.45;cursor:default}
-.att video{max-width:100%;border-radius:12px;display:block;margin-top:6px}
 .att audio{width:100%;max-width:320px;display:block;margin-top:6px}
-.vnbtns{flex:none;margin-top:0}
+.vidwrap{position:relative;border-radius:20px;overflow:hidden;margin-top:6px;background:#14100e;box-shadow:0 8px 28px rgba(0,0,0,.22)}
+.vidwrap video{width:100%;max-height:440px;display:block}
+.vidtools{position:absolute;top:10px;right:10px;display:flex;gap:8px;z-index:2}
+.vidbtn{width:40px;height:40px;border-radius:50%;border:1px solid rgba(255,255,255,.28);background:rgba(24,19,16,.48);backdrop-filter:blur(10px);color:#fff;display:grid;place-items:center;cursor:pointer;transition:transform .15s,background .15s;box-shadow:0 4px 14px rgba(0,0,0,.25)}
+.vidbtn:hover{background:rgba(24,19,16,.68);transform:scale(1.06)}
+.vidbtn:active{transform:scale(.94)}
+.vidbtn svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.vidbtn.big{width:60px;height:60px}
+.vidbtn.big svg{width:27px;height:27px}
+.vidbtn:disabled{opacity:.55;cursor:default}
+.vidplaceholder{position:relative;border-radius:20px;margin-top:6px;min-height:170px;display:grid;place-items:center;background:linear-gradient(150deg,var(--hd),color-mix(in srgb,var(--hd) 55%,black));color:var(--hdt);overflow:hidden}
+.vidnm{position:absolute;left:14px;bottom:10px;font-size:13px;font-weight:600;max-width:80%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dropzone{position:fixed;inset:10px;z-index:60;border:2px dashed var(--acc);border-radius:20px;background:color-mix(in srgb,var(--acc) 12%,transparent);display:grid;place-items:center;font-weight:700;font-size:18px;pointer-events:none;text-align:center;padding:16px}
 .m>.vn{margin-top:8px}
 .me{align-self:flex-end}.me .b{background:var(--me);color:var(--met);border-radius:20px 20px 6px 20px}
@@ -120,11 +130,33 @@ h1,h2,h3,.d{font-family:'Bricolage Grotesque',Figtree,sans-serif}
 .me .selcheck{left:auto;right:8px}
 .selcheck.off{background:transparent;border:2px solid color-mix(in srgb,var(--mu) 55%,transparent)}
 .selcheck svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
-.vn{display:flex;align-items:center;gap:10px;background:var(--hd);color:var(--hdt);border-radius:24px;padding:8px 16px 8px 8px;cursor:pointer;min-width:0}
-.pl{width:34px;height:34px;border-radius:50%;background:var(--acc);color:var(--oa);display:grid;place-items:center;flex:none}
-.wv{display:flex;gap:2px;align-items:center;height:28px;flex:1;min-width:0}
-.vn .tm{flex:none}
-.wv i{width:3px;border-radius:2px;background:currentColor;opacity:.5;height:var(--h);transition:transform .12s linear,background-color .12s linear,opacity .12s linear}
+.vn{--vfg:var(--hdt);--vacc:var(--acc);--vglyph:var(--oa);--vdim:color-mix(in srgb,var(--hdt) 42%,transparent);--vfaint:color-mix(in srgb,var(--hdt) 16%,transparent);display:flex;align-items:center;gap:12px;background:var(--hd);color:var(--vfg);border-radius:24px;padding:8px 14px 8px 8px;min-width:250px;max-width:100%}
+.vn .rw{position:relative;width:52px;height:52px;flex:none}
+.vn .ring{position:absolute;inset:0;transform:rotate(-90deg);transition:opacity .5s .5s}
+.vn .ring circle{fill:none;stroke-width:3}
+.vn .trk{stroke:var(--vfaint)}
+.vn .prg{stroke:var(--vacc);stroke-linecap:round;transition:stroke-dashoffset .12s linear}
+.vn.done .ring{opacity:0}
+.vn.err .prg{stroke:#e0553e}
+.vn .vb{position:absolute;inset:6px;border-radius:50%;border:0;background:var(--vacc);color:var(--vglyph);display:grid;place-items:center;cursor:pointer;transition:transform .15s;padding:0}
+.vn .vb:active{transform:scale(.92)}
+.vn .vb svg{width:22px;height:22px;fill:currentColor}
+.vn.queued .vb{animation:vbr 1s ease-in-out infinite}
+@keyframes vbr{50%{transform:scale(1.07)}}
+.vn .mid{flex:1;min-width:0}
+.vn .wv{position:relative;height:38px;display:flex;align-items:center;gap:2px;cursor:pointer;touch-action:pan-y;border-radius:8px}
+.vn .wv i{flex:1;min-width:2px;max-width:4px;height:var(--h);border-radius:2px;background:var(--vfaint);transition:background .15s,transform .08s}
+.vn .wv i.d{background:var(--vdim)}
+.vn .wv i.p{background:var(--vacc)}
+.vn .head{position:absolute;top:1px;bottom:1px;width:2px;margin-left:-1px;border-radius:1px;background:var(--vacc);opacity:0;transition:opacity .15s;pointer-events:none}
+.vn .wv:hover .head,.vn .wv:focus-visible .head,.vn.scrub .head{opacity:1}
+.vn .tip{position:absolute;bottom:calc(100% + 4px);transform:translateX(-50%);background:var(--vacc);color:var(--vglyph);border-radius:8px;padding:1px 7px;font-size:12px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .12s;white-space:nowrap;z-index:3}
+.vn.scrub .tip{opacity:1}
+.vn .vrow{display:flex;align-items:center;gap:8px;font-size:12.5px;margin-top:2px}
+.vn .tm{font-variant-numeric:tabular-nums;min-width:34px;opacity:.9}
+.vn .sp{margin-left:auto;border:1px solid var(--vfaint);background:transparent;color:inherit;font-size:12px;border-radius:10px;padding:0 8px;cursor:pointer}
+.vn .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+@media (prefers-reduced-motion:reduce){.vn .vb,.vn .ring,.vn .prg,.vn .wv i,.vn .head,.vn .tip{animation:none!important;transition:none!important}}
 .up{background:var(--card);border-radius:20px;padding:12px 14px;width:290px}
 .up .r{display:flex;justify-content:space-between;font-size:13.5px;margin-bottom:8px}
 .bar{height:6px;border-radius:3px;background:var(--ln);overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .25s linear}
@@ -268,9 +300,6 @@ dialog.pcard{width:min(370px,92vw)}
 .dd .mu.b:hover{background:var(--hov)}
 /* segmented control selected state must differ in dark mode (--hd == --card there) */
 [data-theme=dark] .seg input:checked+span{background:var(--me);color:var(--met);border-color:var(--me);font-weight:700}
-/* voice-note seek progress: bars behind the playhead take the accent colour */
-.vn .wv i.played{background:var(--acc);opacity:1}
-.vn .wv i.at{background:var(--acc);opacity:1;transform:scaleY(1.3)}
 /* incoming call */
 .ringnote{text-align:center;padding:14px 16px 0;color:var(--mu);font-size:15px}
 .ringnote b{color:var(--tx)}
