@@ -50,6 +50,7 @@ h1,h2,h3,.d{font-family:'Bricolage Grotesque',Figtree,sans-serif}
 .dd[hidden]{display:none}.dd button{display:block;width:100%;text-align:left;padding:10px 12px;border-radius:14px}.dd button:hover{background:var(--hov)}.dd p{padding:12px}
 /* conversation */
 .sub{background:var(--hd);color:var(--hdt);padding:0 16px 14px;display:flex;justify-content:space-between;align-items:center;border-radius:0;flex:none}
+#left{position:relative}
 .on{display:inline-block;width:8px;height:8px;border-radius:50%;background:#46c36b;margin-right:6px;animation:blink 2.4s infinite}
 @keyframes blink{50%{opacity:.35}}
 .msgs{flex:1;overflow:auto;padding:18px 24px;display:flex;flex-direction:column;gap:12px}

@@ -1186,7 +1186,6 @@ export default function ChatRoomApp() {
       <section
         id="left"
         className={`pane${leftOpen ? ' o' : ''}`}
-        style={{ position: 'relative' }}
         aria-label="Rooms"
       >
         <div className="hd">
