@@ -64,6 +64,8 @@ function fmtTime(ts: string): string {
   return d ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
 }
 
+const REACT_EMOJIS = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
+
 function fmtDuration(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00';
   const m = Math.floor(sec / 60);
@@ -108,9 +110,28 @@ function VoiceNote({ attachment }: { attachment: VMAttachment }) {
           if (cancelled) return;
           audio = new Audio(res.url);
           audio.preload = 'metadata';
+          let fixingDuration = false;
           audio.onloadedmetadata = () => {
-            setDuration(audio?.duration ?? 0);
-            setCurrentTime(audio?.currentTime ?? 0);
+            if (!audio) return;
+            if (Number.isFinite(audio.duration)) {
+              setDuration(audio.duration);
+              setCurrentTime(audio.currentTime ?? 0);
+            } else {
+              // MediaRecorder webm in Chrome reports Infinity until the real
+              // end is seeked to; jumping far past the end forces the browser
+              // to reveal the true duration via durationchange.
+              fixingDuration = true;
+              audio.currentTime = 1e7;
+            }
+          };
+          audio.ondurationchange = () => {
+            if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+            setDuration(audio.duration);
+            if (fixingDuration) {
+              fixingDuration = false;
+              audio.currentTime = 0;
+              setCurrentTime(0);
+            }
           };
           audio.ontimeupdate = () => {
             if (!seekingRef.current) setCurrentTime(audio?.currentTime ?? 0);
@@ -119,7 +140,10 @@ function VoiceNote({ attachment }: { attachment: VMAttachment }) {
           audio.onpause = () => setPlaying(false);
           audio.onended = () => {
             setPlaying(false);
-            setCurrentTime(audio?.duration ?? 0);
+            setCurrentTime((prev) => {
+              const d = audio?.duration ?? 0;
+              return Number.isFinite(d) && d > 0 ? d : prev;
+            });
           };
           audioRef.current = audio;
         })
@@ -131,6 +155,19 @@ function VoiceNote({ attachment }: { attachment: VMAttachment }) {
       if (audioRef.current === audio) audioRef.current = null;
     };
   }, [attachment.id]);
+
+  // Keep the playhead and elapsed label locked to the audio clock while playing.
+  useEffect(() => {
+    if (!playing) return;
+    let raf = 0;
+    const tick = () => {
+      const a = audioRef.current;
+      if (a && !seekingRef.current) setCurrentTime(a.currentTime);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing]);
 
   const toggle = () => {
     const audio = audioRef.current;
@@ -274,7 +311,15 @@ function FileAttachment({ attachment }: { attachment: VMAttachment }) {
           onClick={open}
         />
       ) : null}
-      <button type="button" className="lk" onClick={open} style={{ fontSize: 13 }}>
+      <button
+        type="button"
+        className="lk"
+        onClick={(e) => {
+          e.stopPropagation();
+          open();
+        }}
+        style={{ fontSize: 13 }}
+      >
         {attachment.name}
         {attachment.size ? ` · ${Math.max(1, Math.round(attachment.size / 1024))} KB` : ''}
       </button>
@@ -293,6 +338,9 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   const [recSeconds, setRecSeconds] = useState(0);
   const [sendingVoice, setSendingVoice] = useState(false);
   const [typingUsers, setTypingUsers] = useState<string[]>([]);
+  const [openBarId, setOpenBarId] = useState<number | null>(null);
+  const longPressTimerRef = useRef<number | undefined>(undefined);
+  const longPressFiredRef = useRef(false);
 
   const msgsRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -894,11 +942,11 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     }
   };
 
-  const toggleReaction = (m: VM) => {
+  const toggleReaction = (m: VM, emoji = '❤️') => {
     if (m.id <= 0) return;
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    const mine = m.reactions.some((r) => r.username === meUsername && r.emoji === '❤️');
+    const mine = m.reactions.some((r) => r.username === meUsername && r.emoji === emoji);
     setMessages((prev) =>
       prev.map((msg) =>
         msg.id !== m.id
@@ -906,13 +954,15 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           : {
               ...msg,
               reactions: mine
-                ? msg.reactions.filter((r) => !(r.username === meUsername && r.emoji === '❤️'))
-                : [...msg.reactions, { emoji: '❤️', username: meUsername }],
+                ? msg.reactions.filter((r) => !(r.username === meUsername && r.emoji === emoji))
+                : [...msg.reactions, { emoji, username: meUsername }],
             }
       )
     );
-    ws.send(JSON.stringify({ type: 'reaction', message_id: m.id, emoji: '❤️' }));
+    ws.send(JSON.stringify({ type: 'reaction', message_id: m.id, emoji }));
   };
+
+  const clearLongPress = () => window.clearTimeout(longPressTimerRef.current);
 
   const loadOlder = async () => {
     const el = msgsRef.current;
@@ -944,24 +994,77 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     const otherAtts = m.attachments.filter((a) => !(a.mime ?? '').startsWith('audio/'));
     const time = fmtTime(m.timestamp);
     const label = mine ? (m.pending ? 'Sending…' : `Sent · ${time}`) : `${m.sender_username} · ${time}`;
-    const badge = m.reactions.length > 0 ? m.reactions[0].emoji : null;
+    const groups: { emoji: string; users: string[] }[] = [];
+    for (const r of m.reactions) {
+      const g = groups.find((x) => x.emoji === r.emoji);
+      if (g) {
+        if (!g.users.includes(r.username)) g.users.push(r.username);
+      } else {
+        groups.push({ emoji: r.emoji, users: [r.username] });
+      }
+    }
 
     return (
-      <div key={`${m.id}-${m.clientId ?? ''}`} className={`m${mine ? ' me' : ''}`}>
+      <div
+        key={`${m.id}-${m.clientId ?? ''}`}
+        className={`m${mine ? ' me' : ''}`}
+        onPointerDown={(e) => {
+          if (e.pointerType !== 'touch' || m.id <= 0) return;
+          longPressFiredRef.current = false;
+          clearLongPress();
+          longPressTimerRef.current = window.setTimeout(() => {
+            longPressFiredRef.current = true;
+            setOpenBarId((cur) => (cur === m.id ? null : m.id));
+            try {
+              navigator.vibrate?.(10);
+            } catch {
+              // ignore
+            }
+          }, 450);
+        }}
+        onPointerUp={() => clearLongPress()}
+        onPointerCancel={() => clearLongPress()}
+        onPointerLeave={() => clearLongPress()}
+      >
+        {m.id > 0 ? (
+          <span className={`rbar${openBarId === m.id ? ' open' : ''}`} role="group" aria-label="React to message">
+            {REACT_EMOJIS.map((e) => {
+              const mineOn = m.reactions.some((r) => r.username === meUsername && r.emoji === e);
+              return (
+                <button
+                  key={e}
+                  type="button"
+                  className={mineOn ? 'on' : ''}
+                  aria-label={`React with ${e}`}
+                  aria-pressed={mineOn}
+                  onClick={() => {
+                    toggleReaction(m, e);
+                    setOpenBarId(null);
+                  }}
+                >
+                  {e}
+                </button>
+              );
+            })}
+          </span>
+        ) : null}
         {m.content ? (
           <>
-            <div className="b" onClick={() => toggleReaction(m)}>
+            <div
+              className="b"
+              onClick={() => {
+                if (longPressFiredRef.current) {
+                  longPressFiredRef.current = false;
+                  return;
+                }
+                toggleReaction(m);
+              }}
+            >
               {m.content}
               {otherAtts.map((a) => (
                 <FileAttachment key={a.id} attachment={a} />
               ))}
             </div>
-            {badge ? (
-              <span className="rx" aria-label={`Reacted with ${badge}`}>
-                {badge}
-                {m.reactions.length > 1 ? ` ${m.reactions.length}` : ''}
-              </span>
-            ) : null}
           </>
         ) : otherAtts.length > 0 ? (
           <div className="b">
@@ -975,6 +1078,24 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
             <VoiceNote attachment={a} />
           </React.Fragment>
         ))}
+        {groups.length > 0 ? (
+          <span className="rxs">
+            {groups.map((g) => (
+              <span
+                key={g.emoji}
+                className="rx"
+                tabIndex={0}
+                aria-label={`${g.emoji} from ${g.users.join(', ')}`}
+              >
+                {g.emoji}
+                {g.users.length > 1 ? ` ${g.users.length}` : ''}
+                <span className="rxtip" role="tooltip">
+                  {g.emoji} {g.users.join(', ')}
+                </span>
+              </span>
+            ))}
+          </span>
+        ) : null}
         <div className="t">
           {mine ? (
             label

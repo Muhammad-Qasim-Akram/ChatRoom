@@ -69,6 +69,11 @@ export interface UserProfileDto {
   last_seen: string;
 }
 
+export interface BlockDto {
+  username: string;
+  created_at: string;
+}
+
 export interface LastMessagePreviewDto {
   id: number;
   kind: string;

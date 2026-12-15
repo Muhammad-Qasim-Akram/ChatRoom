@@ -7,8 +7,10 @@ import { useTheme } from '../theme/ThemeContext';
 import { parseApiError } from '../api/errors';
 import {
   acceptMessageRequest,
+  blockUser,
   createMessageRequest,
   createRoom,
+  createReport,
   declineMessageRequest,
   deleteAvatar,
   deleteRoom,
@@ -16,6 +18,7 @@ import {
   getMyProfile,
   getNotifications,
   getPresence,
+  getBlocks,
   getProfileByUsername,
   getRoom,
   getRoomMembers,
@@ -30,6 +33,7 @@ import {
   searchUsers,
   updateMyProfile,
   updateSettings,
+  unblockUser,
 } from '../api/chat';
 import {
   answerCall,
@@ -63,6 +67,13 @@ import type {
 
 type Tab = 'rooms' | 'disc' | 'ppl';
 type CallStatus = 'idle' | 'connecting' | 'ringing' | 'live';
+
+const REPORT_REASONS: { value: string; label: string }[] = [
+  { value: 'spam', label: 'Spam' },
+  { value: 'harassment', label: 'Harassment' },
+  { value: 'impersonation', label: 'Impersonation' },
+  { value: 'other', label: 'Other' },
+];
 
 interface ContactVM {
   username: string;
@@ -300,6 +311,10 @@ export default function ChatRoomApp() {
   });
   const [profileTarget, setProfileTarget] = useState<{ username: string; display?: string; avatar_url?: string | null } | null>(null);
   const [profileDetails, setProfileDetails] = useState<UserProfileDto | null>(null);
+  const [blockedUsers, setBlockedUsers] = useState<string[]>([]);
+  const [reportTarget, setReportTarget] = useState<string | null>(null);
+  const [reportReason, setReportReason] = useState('spam');
+  const [reportDetails, setReportDetails] = useState('');
   const [leftOpen, setLeftOpen] = useState(false);
   const [rightOpen, setRightOpen] = useState(false);
   const [toastText, setToastText] = useState('');
@@ -325,6 +340,7 @@ export default function ChatRoomApp() {
   const confirmRef = useRef<HTMLDialogElement | null>(null);
   const settingsRef = useRef<HTMLDialogElement | null>(null);
   const profileRef = useRef<HTMLDialogElement | null>(null);
+  const reportRef = useRef<HTMLDialogElement | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const startedAtRef = useRef<number>(0);
   const secondsRef = useRef(0);
@@ -1029,6 +1045,7 @@ export default function ChatRoomApp() {
   const profileContactData = profileTarget
     ? contacts.find((c) => c.username === profileTarget.username)
     : undefined;
+  const isBlockedProfile = !!profileTarget && blockedUsers.includes(profileTarget.username);
   const profileMember = profileTarget
     ? members.find((m) => m.username === profileTarget.username)
     : undefined;
@@ -1071,6 +1088,18 @@ export default function ChatRoomApp() {
     };
   }, [profileTarget]);
 
+  useEffect(() => {
+    let cancelled = false;
+    getBlocks()
+      .then((r) => {
+        if (!cancelled) setBlockedUsers((r.data ?? []).map((b) => b.username));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const handleProfileMessage = async () => {
     if (!profileTarget) return;
     profileRef.current?.close();
@@ -1085,6 +1114,71 @@ export default function ChatRoomApp() {
       is_online: false,
       directSlug: null,
     });
+  };
+
+  const handleBlockToggle = () => {
+    if (!profileTarget) return;
+    const targetUsername = profileTarget.username;
+    const targetName = shownProfileName || targetUsername;
+    profileRef.current?.close();
+    if (blockedUsers.includes(targetUsername)) {
+      confirmWith({
+        title: `Unblock ${targetName}?`,
+        body: `@${targetUsername} will be able to message you again.`,
+        ok: 'Unblock',
+        action: async () => {
+          try {
+            await unblockUser(targetUsername);
+            setBlockedUsers((prev) => prev.filter((u) => u !== targetUsername));
+            toast(`Unblocked ${targetName}`);
+          } catch (err) {
+            toast(parseApiError(err, 'Could not unblock this person.').message);
+          }
+        },
+      });
+    } else {
+      confirmWith({
+        title: `Block ${targetName}?`,
+        body: `@${targetUsername} won't be able to message you, and any pending message request between you will be cancelled. You can unblock them later from their profile.`,
+        ok: 'Block',
+        danger: true,
+        action: async () => {
+          try {
+            await blockUser(targetUsername);
+            setBlockedUsers((prev) => [...prev, targetUsername]);
+            setContacts((prev) => prev.filter((c) => c.username !== targetUsername));
+            setRequests((prev) => prev.filter((r) => r.from_username !== targetUsername));
+            toast(`Blocked ${targetName}`);
+          } catch (err) {
+            toast(parseApiError(err, 'Could not block this person.').message);
+          }
+        },
+      });
+    }
+  };
+
+  const openReportForProfile = () => {
+    if (!profileTarget) return;
+    setReportTarget(profileTarget.username);
+    setReportReason('spam');
+    setReportDetails('');
+    profileRef.current?.close();
+    if (!reportRef.current?.open) reportRef.current?.showModal();
+  };
+
+  const submitReport = async () => {
+    if (!reportTarget) return;
+    try {
+      await createReport({
+        username: reportTarget,
+        reason: reportReason,
+        details: reportDetails.trim() || null,
+      });
+      reportRef.current?.close();
+      toast('Report submitted. Thank you.');
+    } catch (err) {
+      toast(parseApiError(err, 'Could not submit this report.').message);
+    }
   };
 
   return (
@@ -1672,13 +1766,73 @@ export default function ChatRoomApp() {
                   Edit profile
                 </button>
               ) : (
-                <button type="button" className="btn" onClick={() => void handleProfileMessage()}>
+                <button type="button" className="btn" disabled={isBlockedProfile} onClick={() => void handleProfileMessage()}>
                   Message
                 </button>
               )}
             </div>
+            {isSelfProfile ? null : (
+              <div className="acts" style={{ marginTop: 8 }}>
+                <button type="button" className="btn g" onClick={openReportForProfile}>
+                  Report
+                </button>
+                <button
+                  type="button"
+                  className={`btn${isBlockedProfile ? ' g' : ' x'}`}
+                  onClick={handleBlockToggle}
+                >
+                  {isBlockedProfile ? 'Unblock' : 'Block'}
+                </button>
+              </div>
+            )}
           </>
         ) : null}
+      </dialog>
+
+      <dialog
+        ref={reportRef}
+        aria-labelledby="dRep-t"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) reportRef.current?.close();
+        }}
+      >
+        <h2 id="dRep-t">Report @{reportTarget ?? ''}</h2>
+        <p className="mu">
+          Reports are about a person, not a room. Tell us what happened and our team will review it.
+        </p>
+        <span className="mu" style={{ display: 'block', margin: '14px 0 8px', fontWeight: 600, color: 'var(--tx)' }}>
+          Reason
+        </span>
+        <div className="seg wrap" role="radiogroup" aria-label="Report reason">
+          {REPORT_REASONS.map((r) => (
+            <label key={r.value}>
+              <input
+                type="radio"
+                name="report-reason"
+                checked={reportReason === r.value}
+                onChange={() => setReportReason(r.value)}
+              />
+              <span>{r.label}</span>
+            </label>
+          ))}
+        </div>
+        <label htmlFor="repDetails">Details (optional)</label>
+        <textarea
+          id="repDetails"
+          maxLength={500}
+          rows={4}
+          value={reportDetails}
+          onChange={(e) => setReportDetails(e.target.value)}
+          placeholder="Anything our team should know?"
+        />
+        <div className="acts">
+          <button type="button" className="btn g" onClick={() => reportRef.current?.close()}>
+            Cancel
+          </button>
+          <button type="button" className="btn" onClick={() => void submitReport()}>
+            Submit report
+          </button>
+        </div>
       </dialog>
 
       <nav className="mnav" aria-label="Screens">

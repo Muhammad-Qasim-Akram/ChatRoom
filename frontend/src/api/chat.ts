@@ -1,5 +1,6 @@
 import api from './api';
 import type {
+  BlockDto,
   CreateMessageRequestRequest,
   DiscoverResponseDto,
   MessageRequestDto,
@@ -117,6 +118,8 @@ export const cancelMessageRequest = (id: number) => api.delete(`/chat/requests/$
 export const blockUser = (username: string) => api.post(`/chat/blocks/${enc(username)}`);
 
 export const unblockUser = (username: string) => api.delete(`/chat/blocks/${enc(username)}`);
+
+export const getBlocks = () => api.get<BlockDto[]>('/chat/blocks');
 
 export const createReport = (data: { username: string; reason: string; details?: string | null; message_id?: number | null }) =>
   api.post('/chat/reports', data);
