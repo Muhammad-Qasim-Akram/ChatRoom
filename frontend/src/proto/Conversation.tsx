@@ -42,11 +42,7 @@ function fmtBytes(bytes: number): string {
 }
 
 function isCompressibleImage(file: File): boolean {
-  return (
-    file.type.startsWith('image/') &&
-    file.type !== 'image/gif' &&
-    file.size >= 200 * 1024
-  );
+  return file.type.startsWith('image/') && file.type !== 'image/gif';
 }
 
 interface ConversationProps {
@@ -726,7 +722,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         reuseKey: key,
         doneNote: res.changed
           ? `Compressed ${fmtBytes(res.origSize ?? file.size)} → ${fmtBytes(res.finalSize ?? out.size)}`
-          : undefined,
+          : 'Kept original size',
       });
     } catch {
       setUploads((prev) =>

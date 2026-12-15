@@ -38,7 +38,7 @@ const MIN_HASH = 512 * 1024;
 
 // Phase 3: client-side "Standard" compression. Resize longest side to <=1600px,
 // re-encode WebP q0.8 (JPEG fallback), which also strips EXIF/GPS. Skips animated
-// GIF, non-images, and images already under 200 KB.
+// GIF and non-images; keeps the original when re-encoding would not shrink the file.
 interface CompressResult {
   file: File;
   changed: boolean;
@@ -49,7 +49,6 @@ interface CompressResult {
 export async function compressImage(file: File): Promise<CompressResult> {
   if (!file.type || !file.type.startsWith('image/')) return { file, changed: false };
   if (file.type === 'image/gif') return { file, changed: false };
-  if (file.size < 200 * 1024) return { file, changed: false };
 
   const bitmap = await createImageBitmap(file);
   const maxSide = 1600;
@@ -73,6 +72,7 @@ export async function compressImage(file: File): Promise<CompressResult> {
   const name = file.name.replace(/\.[^.]+$/, '') + ext;
   if (!blob) return { file, changed: false };
   const out = new File([blob], name, { type: (blob && blob.type) || 'image/jpeg' });
+  if (out.size >= file.size) return { file, changed: false };
   return { file: out, changed: true, origSize: file.size, finalSize: out.size };
 }
 
