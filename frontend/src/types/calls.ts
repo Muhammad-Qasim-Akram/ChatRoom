@@ -81,10 +81,32 @@ export interface UserNotification {
   };
 }
 
+export interface UserPresence {
+  type: 'presence';
+  username: string;
+  is_online: boolean;
+}
+
+export interface UserRoomActivity {
+  type: 'room_activity';
+  room_slug: string;
+  last_message: {
+    id: number;
+    kind: string;
+    preview: string;
+    sender_username: string;
+    sender_display_name: string;
+    created_at: string;
+  };
+  unread_count: number;
+}
+
 export type UserServerFrame =
   | UserCallRinging
   | UserCallAnsweredElsewhere
   | UserCallEnded
   | UserCallInProgress
   | UserCallWarning
-  | UserNotification;
+  | UserNotification
+  | UserPresence
+  | UserRoomActivity;

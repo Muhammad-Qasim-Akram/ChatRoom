@@ -52,6 +52,7 @@ public sealed class CallsService : ICallsService
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        Converters = { new UtcDateTimeJsonConverter() },
     };
 
     private readonly AppDbContext _db;
@@ -92,7 +93,7 @@ public sealed class CallsService : ICallsService
         if (request.Type is not ("audio" or "video"))
             throw new ApiErrorException(StatusCodes.Status400BadRequest, "type must be audio or video");
         if (!TakeInviteAction(userId))
-            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "Call invite rate limit exceeded");
+            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "Call invite rate limit exceeded", 60);
 
         var room = await _roomAccess.GetAccessibleRoomBySlugAsync(userId, request.RoomSlug, ct);
         if (room is null)
@@ -120,17 +121,22 @@ public sealed class CallsService : ICallsService
 
         var roomMembers = await _db.Rooms.AsNoTracking()
             .Where(candidate => candidate.Id == room.Id)
-            .SelectMany(candidate => candidate.Members)
-            .Select(member => new { member.Id, member.Username })
+            .SelectMany(candidate => candidate.RoomMembers)
+            .Select(member => new { Id = member.UserId, Username = member.User.Username })
             .ToListAsync(ct);
         var caller = roomMembers.FirstOrDefault(member => member.Id == userId);
         if (caller is null)
             throw new ApiErrorException(StatusCodes.Status404NotFound, "Room not found");
 
+        // Phase 3B: members blocked with the caller are never rung; they get a
+        // Busy participant (neutral "unavailable" to the caller, nothing to them).
+        var blockedWithCaller = await BlocksService.BlockedWithAsync(_db, userId, ct);
+
         var onlineMembers = roomMembers
             .Where(member => member.Id != userId && _userConnections.IsConnected(member.Id))
             .ToArray();
         var ringedUserIds = onlineMembers
+            .Where(member => !blockedWithCaller.Contains(member.Id))
             .Take(Math.Max(0, _options.MaxRingRecipients))
             .Select(member => member.Id)
             .ToHashSet();
@@ -158,7 +164,8 @@ public sealed class CallsService : ICallsService
 
         foreach (var member in roomMembers.Where(member => member.Id != userId))
         {
-            var busy = await HasActiveCallAsync(member.Id, null, ct);
+            var busy = blockedWithCaller.Contains(member.Id)
+                || await HasActiveCallAsync(member.Id, null, ct);
             call.Participants.Add(new CallParticipant
             {
                 UserId = member.Id,
@@ -255,7 +262,7 @@ public sealed class CallsService : ICallsService
                 JsonSerializer.Serialize(ringing, JsonOptions), ct);
 
             var waitingOnline = onlineMembers
-                .Where(member => !ringedUserIds.Contains(member.Id))
+                .Where(member => !ringedUserIds.Contains(member.Id) && !blockedWithCaller.Contains(member.Id))
                 .Select(member => member.Id)
                 .ToArray();
             if (room.RoomType == RoomTypes.Private && waitingOnline.Length > 0)
@@ -287,7 +294,7 @@ public sealed class CallsService : ICallsService
         CancellationToken ct)
     {
         if (!TakeInviteAction(userId))
-            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "Call invite rate limit exceeded");
+            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "Call invite rate limit exceeded", 60);
 
         var call = await GetCallAsync(callId, ct);
         EnsureHost(call, userId);
@@ -299,9 +306,9 @@ public sealed class CallsService : ICallsService
 
         var members = await _db.Rooms.AsNoTracking()
             .Where(room => room.Id == call.RoomId)
-            .SelectMany(room => room.Members)
-            .Where(user => userIds.Contains(user.Id))
-            .Select(user => new { user.Id, user.Username })
+            .SelectMany(room => room.RoomMembers)
+            .Where(user => userIds.Contains(user.UserId))
+            .Select(user => new { Id = user.UserId, Username = user.User.Username })
             .ToListAsync(ct);
         if (members.Count != userIds.Distinct().Count())
             throw new ApiErrorException(StatusCodes.Status404NotFound, "One or more users are not room members");
@@ -313,10 +320,17 @@ public sealed class CallsService : ICallsService
         var availableSlots = Math.Max(0, _options.MaxParticipants - currentCount);
         var ringTargets = new List<long>();
         var waitingTargets = new List<long>();
+        // Phase 3B: a member blocked with the host is never rung.
+        var blockedWithHost = await BlocksService.BlockedWithAsync(_db, userId, ct);
         foreach (var member in members)
         {
             if (member.Id == userId)
                 continue;
+            if (blockedWithHost.Contains(member.Id))
+            {
+                await UpsertParticipantAsync(callId, member.Id, CallParticipantStatuses.Busy, ct);
+                continue;
+            }
             var existing = call.Participants.FirstOrDefault(participant => participant.UserId == member.Id);
             if (existing?.Status is CallParticipantStatuses.Joined or CallParticipantStatuses.Ringing)
                 continue;
@@ -713,6 +727,11 @@ public sealed class CallsService : ICallsService
         call.Status = status;
         call.EndReason = reason;
         call.EndedAt = now;
+        // Phase 3C: participants still ringing/waiting never answered.
+        var missedRecipientIds = call.Participants
+            .Where(p => p.UserId != call.StartedBy
+                && p.Status is CallParticipantStatuses.Ringing or CallParticipantStatuses.Waiting)
+            .Select(p => p.UserId).ToList();
         foreach (var participant in call.Participants)
         {
             var terminalParticipantStatus = participant.Status switch
@@ -755,6 +774,36 @@ public sealed class CallsService : ICallsService
         };
         _db.Messages.Add(log);
         await _db.SaveChangesAsync(ct);
+
+        // Step 3: call-log messages also advance the room's last-message pointer
+        // (and the starter's read pointer), so previews show kind "call_log".
+        var trackedRoom = await _db.Rooms.FirstOrDefaultAsync(r => r.Id == call.RoomId, ct);
+        if (trackedRoom is not null)
+        {
+            trackedRoom.LastMessageId = log.Id;
+            trackedRoom.LastMessageAt = log.Timestamp;
+        }
+        var starterMember = await _db.RoomMembers.FirstOrDefaultAsync(m => m.RoomId == call.RoomId && m.UserId == call.StartedBy, ct);
+        if (starterMember is not null)
+            starterMember.LastReadMessageId = log.Id;
+        await _db.SaveChangesAsync(ct);
+
+        // Phase 3C: missed-call notifications for everyone who never answered
+        // (blocked pairs excluded; muted rooms still notify for missed calls).
+        if (status == CallStatuses.Missed && missedRecipientIds.Count > 0)
+        {
+            var blockedWithCaller = await BlocksService.BlockedWithAsync(_db, call.StartedBy, ct);
+            foreach (var recipientId in missedRecipientIds)
+            {
+                if (blockedWithCaller.Contains(recipientId)) continue;
+                _db.Notifications.Add(NotificationFactory.Create(
+                    recipientId, call.StartedBy, Notification.TypeMissedCall,
+                    $"{starterName} missed call", call.RoomId,
+                    new { call_id = call.Id.ToString(), room_slug = call.Room.Slug, caller_username = starterName }));
+            }
+            await _db.SaveChangesAsync(ct);
+        }
+
         await transaction.CommitAsync(ct);
 
         var ended = new
@@ -870,9 +919,17 @@ public sealed class CallsService : ICallsService
         var userThreshold = _options.PerUserMonthlyParticipantMinutes * _options.UsageGatePercent / 100m;
         var globalThreshold = _options.GlobalMonthlyParticipantMinutes * _options.UsageGatePercent / 100m;
         if (perUserStored + activeUserMinutes >= userThreshold)
-            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "Your per-user monthly call-minute limit has been reached");
+        {
+            var nextMonth = new DateTime(today.Year, today.Month, 1).AddMonths(1);
+            var retryAfter = (int)(nextMonth - today).TotalSeconds;
+            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "Your per-user monthly call-minute limit has been reached", retryAfter);
+        }
         if (globalStored + activeGlobalMinutes >= globalThreshold)
-            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "The account-wide monthly call-minute limit has been reached");
+        {
+            var nextMonth = new DateTime(today.Year, today.Month, 1).AddMonths(1);
+            var retryAfter = (int)(nextMonth - today).TotalSeconds;
+            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "The account-wide monthly call-minute limit has been reached", retryAfter);
+        }
     }
 
     private static decimal CurrentMonthMinutes(DateTime startedAt, DateTime now)
@@ -967,3 +1024,7 @@ public sealed class CallsService : ICallsService
 
     private static string CallKindName(string callType) => callType == "audio" ? "Voice" : "Video";
 }
+
+
+
+

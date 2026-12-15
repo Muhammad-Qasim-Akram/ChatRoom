@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace ChatRoom.Api.Dtos;
@@ -100,4 +101,6 @@ public class AttachmentDto
     public long Size { get; set; }
     public string Mime { get; set; } = "";
     public string Kind { get; set; } = "file";
+    // Phase 4: voice metadata {"duration_ms":..., "waveform":[...]} — voice only.
+    public JsonElement? Meta { get; set; }
 }

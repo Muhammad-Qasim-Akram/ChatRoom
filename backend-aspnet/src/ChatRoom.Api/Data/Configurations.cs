@@ -36,6 +36,7 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
         b.Property(u => u.AvatarFileId).HasColumnName("avatar_file_id");
         b.Property(u => u.LastSeenAt).HasColumnName("last_seen_at");
         b.Property(u => u.UsernameChangedAt).HasColumnName("username_changed_at");
+        b.Property(u => u.TokenVersion).HasColumnName("token_version").HasDefaultValue(1);
 
         b.HasIndex(u => u.Username).IsUnique();  // Django unique username
         b.HasIndex(u => u.NormalizedUsername).IsUnique().HasDatabaseName("IX_auth_user_normalized_username");
@@ -109,9 +110,18 @@ public class RoomConfiguration : IEntityTypeConfiguration<Room>
         b.Property(r => r.RoomType).HasColumnName("room_type").HasMaxLength(20).HasDefaultValue("public");
         b.Property(r => r.PairKey).HasColumnName("pair_key").HasMaxLength(64);
         b.Property(r => r.CreatedBy).HasColumnName("created_by");
+        
+        // Step 3: Description and tags
+        b.Property(r => r.Description).HasColumnName("description").HasMaxLength(200);
+        b.Property(r => r.Tags).HasColumnName("tags"); // Comma-separated, unbounded but validated in app
+        
+        // Step 3: Last message tracking
+        b.Property(r => r.LastMessageId).HasColumnName("last_message_id");
+        b.Property(r => r.LastMessageAt).HasColumnName("last_message_at");
 
         b.HasIndex(r => r.Name).IsUnique();      // Django unique name
         b.HasIndex(r => r.Slug).IsUnique();      // Django unique slug
+        b.HasIndex(r => r.LastMessageAt);        // Step 3: For sorting room list by recent activity
 
         // Only one direct room per pair: unique on pair_key, but ONLY for direct rows.
         // The filter means the many non-direct rows (pair_key = null) are ignored.
@@ -120,10 +130,40 @@ public class RoomConfiguration : IEntityTypeConfiguration<Room>
             .HasFilter("room_type = 'direct'")
             .HasDatabaseName("IX_chat_room_pair_key_direct");
 
-        // Many-to-many Room <-> User via Django's join table "chat_room_members".
-        b.HasMany(r => r.Members)
-            .WithMany(u => u.Rooms)
-            .UsingEntity(join => join.ToTable("chat_room_members"));
+        // Step 3: Explicit RoomMember join entity (replaces implicit M2M)
+        b.HasMany(r => r.RoomMembers)
+            .WithOne(rm => rm.Room)
+            .HasForeignKey(rm => rm.RoomId)
+            .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public class RoomMemberConfiguration : IEntityTypeConfiguration<RoomMember>
+{
+    public void Configure(EntityTypeBuilder<RoomMember> b)
+    {
+        b.ToTable("chat_room_members");
+        b.HasKey(rm => new { rm.RoomId, rm.UserId });
+        
+        b.Property(rm => rm.RoomId).HasColumnName("room_id");
+        b.Property(rm => rm.UserId).HasColumnName("user_id");
+        b.Property(rm => rm.Role).HasColumnName("role").HasMaxLength(20).HasDefaultValue("member");
+        b.Property(rm => rm.JoinedAt).HasColumnName("joined_at");
+        b.Property(rm => rm.LastReadMessageId).HasColumnName("last_read_message_id");
+        b.Property(rm => rm.MutedUntil).HasColumnName("muted_until");
+
+        b.HasOne(rm => rm.Room)
+            .WithMany(r => r.RoomMembers)
+            .HasForeignKey(rm => rm.RoomId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        b.HasOne(rm => rm.User)
+            .WithMany(u => u.RoomMembers)
+            .HasForeignKey(rm => rm.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Index for user's rooms lookup
+        b.HasIndex(rm => rm.UserId);
     }
 }
 
@@ -140,6 +180,17 @@ public class MessageConfiguration : IEntityTypeConfiguration<Message>
         b.Property(m => m.Timestamp).HasColumnName("timestamp");
         b.Property(m => m.MessageType).HasColumnName("message_type").HasMaxLength(20).HasDefaultValue("text");
         b.Property(m => m.CallId).HasColumnName("call_id");
+
+        // Step 3: Indexes for pagination and unread counts
+        b.HasIndex(m => new { m.RoomId, m.Id }).HasDatabaseName("IX_chat_message_room_id_id");
+        b.HasIndex(m => new { m.RoomId, m.Timestamp }).HasDatabaseName("IX_chat_message_room_id_timestamp");
+
+        // Phase 2: idempotent sends. Partial unique index (room, sender, client_msg_id).
+        b.Property(m => m.ClientMsgId).HasColumnName("client_msg_id").HasMaxLength(64);
+        b.HasIndex(m => new { m.RoomId, m.SenderId, m.ClientMsgId })
+            .IsUnique()
+            .HasFilter("\"client_msg_id\" IS NOT NULL")
+            .HasDatabaseName("uq_chat_message_room_sender_client_msg_id");
 
         b.HasOne(m => m.Room)
             .WithMany(r => r.Messages)
@@ -262,11 +313,22 @@ public class NotificationConfiguration : IEntityTypeConfiguration<Notification>
         b.Property(n => n.Id).HasColumnName("id").ValueGeneratedOnAdd();
         b.Property(n => n.RecipientId).HasColumnName("recipient_id");
         b.Property(n => n.SenderId).HasColumnName("sender_id");
-        b.Property(n => n.NotifType).HasColumnName("notif_type").HasMaxLength(20);
+        b.Property(n => n.NotifType).HasColumnName("notif_type").HasMaxLength(30);
+        // Phase 3C: canonical type + jsonb payload + actor + read_at (kept in sync
+        // with is_read by NotificationsService; backfilled in the migration).
+        b.Property(n => n.Type).HasColumnName("type").HasMaxLength(30).HasDefaultValue("message");
+        b.Property(n => n.Payload).HasColumnName("payload").HasColumnType("jsonb");
+        b.Property(n => n.ActorId).HasColumnName("actor_id");
+        b.Property(n => n.ReadAt).HasColumnName("read_at");
         b.Property(n => n.Preview).HasColumnName("preview").HasMaxLength(200);
         b.Property(n => n.RoomId).HasColumnName("room_id");
         b.Property(n => n.IsRead).HasColumnName("is_read");
         b.Property(n => n.CreatedAt).HasColumnName("created_at");
+
+        b.HasOne(n => n.Actor)
+            .WithMany()
+            .HasForeignKey(n => n.ActorId)
+            .OnDelete(DeleteBehavior.SetNull);
 
         b.HasOne(n => n.Recipient)
             .WithMany(u => u.Notifications)
@@ -283,6 +345,9 @@ public class NotificationConfiguration : IEntityTypeConfiguration<Notification>
             .WithMany(r => r.Notifications)
             .HasForeignKey(n => n.RoomId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        b.HasIndex(n => new { n.RecipientId, n.CreatedAt });
+        b.HasIndex(n => new { n.RecipientId, n.Type, n.IsRead });
     }
 }
 
@@ -339,6 +404,26 @@ public class EmailTokenConfiguration : IEntityTypeConfiguration<EmailToken>
     }
 }
 
+public class SignupRequestConfiguration : IEntityTypeConfiguration<SignupRequest>
+{
+    public void Configure(EntityTypeBuilder<SignupRequest> b)
+    {
+        b.ToTable("signup_requests");
+        b.HasKey(s => s.Id);
+        b.Property(s => s.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(s => s.EmailNormalized).HasColumnName("email_normalized").HasMaxLength(254);
+        b.Property(s => s.TokenHash).HasColumnName("token_hash").HasMaxLength(64);
+        b.Property(s => s.ExpiresAt).HasColumnName("expires_at");
+        b.Property(s => s.UsedAt).HasColumnName("used_at");
+        b.Property(s => s.CreatedAt).HasColumnName("created_at");
+        b.Property(s => s.Ip).HasColumnName("ip").HasMaxLength(45);
+        b.Property(s => s.Outcome).HasColumnName("outcome");
+
+        b.HasIndex(s => new { s.EmailNormalized, s.CreatedAt });
+        b.HasIndex(s => s.TokenHash).IsUnique().HasFilter("token_hash IS NOT NULL");
+    }
+}
+
 // ---- file sharing (new tables, not in Django) ----
 
 public class StoredFileConfiguration : IEntityTypeConfiguration<StoredFile>
@@ -377,6 +462,8 @@ public class MessageAttachmentConfiguration : IEntityTypeConfiguration<MessageAt
         b.Property(a => a.FileId).HasColumnName("file_id");
         b.Property(a => a.OriginalName).HasColumnName("original_name").HasMaxLength(255);
         b.Property(a => a.Kind).HasColumnName("kind").HasMaxLength(10).HasDefaultValue("file");
+        // Phase 4: voice metadata JSON (jsonb on Postgres, text on SQLite).
+        b.Property(a => a.Meta).HasColumnName("meta").HasColumnType("jsonb");
         b.Property(a => a.Width).HasColumnName("width");
         b.Property(a => a.Height).HasColumnName("height");
         b.Property(a => a.ThumbnailFileId).HasColumnName("thumbnail_file_id");
@@ -434,5 +521,88 @@ public class FileUploadConfiguration : IEntityTypeConfiguration<FileUpload>
         // Cleanup scans by age; per-user quota sums by user.
         b.HasIndex(u => new { u.UserId, u.Status });
         b.HasIndex(u => u.CreatedAt);
+    }
+}
+
+public class PasswordResetRequestConfiguration : IEntityTypeConfiguration<PasswordResetRequest>
+{
+    public void Configure(EntityTypeBuilder<PasswordResetRequest> b)
+    {
+        b.ToTable("password_reset_requests");
+        b.HasKey(p => p.Id);
+        b.Property(p => p.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(p => p.EmailNormalized).HasColumnName("email_normalized").HasMaxLength(254);
+        b.Property(p => p.Ip).HasColumnName("ip").HasMaxLength(45);
+        b.Property(p => p.CreatedAt).HasColumnName("created_at");
+
+        b.HasIndex(p => new { p.EmailNormalized, p.CreatedAt });
+        b.HasIndex(p => new { p.Ip, p.CreatedAt });
+    }
+}
+
+// Phase 3A: message_requests table; one pending request per ordered pair.
+public class MessageRequestConfiguration : IEntityTypeConfiguration<MessageRequest>
+{
+    public void Configure(EntityTypeBuilder<MessageRequest> b)
+    {
+        b.ToTable("message_requests");
+        b.HasKey(r => r.Id);
+        b.Property(r => r.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(r => r.FromUserId).HasColumnName("from_user_id");
+        b.Property(r => r.ToUserId).HasColumnName("to_user_id");
+        b.Property(r => r.Status).HasColumnName("status").HasMaxLength(20).HasDefaultValue("pending");
+        b.Property(r => r.FirstMessage).HasColumnName("first_message").HasMaxLength(300);
+        b.Property(r => r.CreatedAt).HasColumnName("created_at");
+        b.Property(r => r.ExpiresAt).HasColumnName("expires_at");
+        b.Property(r => r.RespondedAt).HasColumnName("responded_at");
+
+        b.HasOne(r => r.FromUser).WithMany().HasForeignKey(r => r.FromUserId).OnDelete(DeleteBehavior.Cascade);
+        b.HasOne(r => r.ToUser).WithMany().HasForeignKey(r => r.ToUserId).OnDelete(DeleteBehavior.Cascade);
+
+        b.HasIndex(r => new { r.FromUserId, r.ToUserId })
+            .IsUnique()
+            .HasFilter("status = 'pending'")
+            .HasDatabaseName("uq_message_requests_pending_pair");
+        b.HasIndex(r => new { r.ToUserId, r.Status });
+        b.HasIndex(r => r.ExpiresAt);
+    }
+}
+
+// Phase 3B: user_blocks + reports tables.
+public class UserBlockConfiguration : IEntityTypeConfiguration<UserBlock>
+{
+    public void Configure(EntityTypeBuilder<UserBlock> b)
+    {
+        b.ToTable("user_blocks");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(x => x.BlockerId).HasColumnName("blocker_id");
+        b.Property(x => x.BlockedId).HasColumnName("blocked_id");
+        b.Property(x => x.CreatedAt).HasColumnName("created_at");
+
+        b.HasOne(x => x.Blocker).WithMany().HasForeignKey(x => x.BlockerId).OnDelete(DeleteBehavior.Cascade);
+        b.HasOne(x => x.Blocked).WithMany().HasForeignKey(x => x.BlockedId).OnDelete(DeleteBehavior.Cascade);
+        b.HasIndex(x => new { x.BlockerId, x.BlockedId }).IsUnique().HasDatabaseName("uq_user_blocks_pair");
+    }
+}
+
+public class ReportConfiguration : IEntityTypeConfiguration<Report>
+{
+    public void Configure(EntityTypeBuilder<Report> b)
+    {
+        b.ToTable("reports");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Id).HasColumnName("id").ValueGeneratedOnAdd();
+        b.Property(x => x.ReporterId).HasColumnName("reporter_id");
+        b.Property(x => x.TargetUserId).HasColumnName("target_user_id");
+        b.Property(x => x.Reason).HasColumnName("reason").HasMaxLength(30);
+        b.Property(x => x.Details).HasColumnName("details").HasMaxLength(500);
+        b.Property(x => x.MessageId).HasColumnName("message_id");
+        b.Property(x => x.CreatedAt).HasColumnName("created_at");
+
+        b.HasOne(x => x.Reporter).WithMany().HasForeignKey(x => x.ReporterId).OnDelete(DeleteBehavior.Cascade);
+        b.HasOne(x => x.TargetUser).WithMany().HasForeignKey(x => x.TargetUserId).OnDelete(DeleteBehavior.Cascade);
+        b.HasOne(x => x.Message).WithMany().HasForeignKey(x => x.MessageId).OnDelete(DeleteBehavior.SetNull);
+        b.HasIndex(x => new { x.ReporterId, x.CreatedAt });
     }
 }

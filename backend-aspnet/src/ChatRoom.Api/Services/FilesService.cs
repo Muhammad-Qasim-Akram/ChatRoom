@@ -34,18 +34,21 @@ public class FilesService : IFileService
     private readonly IFileStorage _storage;
     private readonly StorageOptions _opt;
     private readonly byte[] _possessionKey;
+    private readonly IThumbnailService? _thumbnails;
 
     public FilesService(
         AppDbContext db,
         IRoomAccessService access,
         IFileStorage storage,
         IOptions<StorageOptions> opt,
-        IOptions<JwtOptions> jwt)
+        IOptions<JwtOptions> jwt,
+        IThumbnailService? thumbnails = null)
     {
         _db = db;
         _access = access;
         _storage = storage;
         _opt = opt.Value;
+        _thumbnails = thumbnails;
         _possessionKey = HMACSHA256.HashData(
             Encoding.UTF8.GetBytes(jwt.Value.SigningKey),
             Encoding.UTF8.GetBytes("ChatRoom file possession challenge v1"));
@@ -76,7 +79,7 @@ public class FilesService : IFileService
         var recent = await _db.FileUploads.CountAsync(
             u => u.UserId == userId && u.CreatedAt >= DateTime.UtcNow.AddMinutes(-1), ct);
         if (recent >= limits.InitRatePerMinute)
-            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "too many uploads, slow down");
+            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "too many uploads, slow down", 60);
 
         var partSize = _opt.PartSizeBytes;
 
@@ -343,6 +346,36 @@ public class FilesService : IFileService
         var thumb = att.ThumbnailFileId is null
             ? att.File
             : await _db.StoredFiles.FirstOrDefaultAsync(f => f.Id == att.ThumbnailFileId, ct);
+
+        // Phase 1 item 4: never serve the original (with EXIF) as a thumbnail when a
+        // stripped copy can be generated. Generate on demand and link it (the
+        // verification job does the same for hash-claimed files).
+        if (att.ThumbnailFileId is null && _thumbnails is not null
+            && att.File.DetectedMime is ("image/jpeg" or "image/png" or "image/webp"))
+        {
+            var generated = await _thumbnails.GenerateAsync(att.File.StorageKey, att.File.DetectedMime, ct);
+            if (generated is not null)
+            {
+                var thumbStored = new StoredFile
+                {
+                    Sha256 = Convert.ToHexString(SHA256.HashData(generated.Bytes)).ToLowerInvariant(),
+                    Size = generated.Bytes.Length,
+                    DetectedMime = "image/webp",
+                    StorageKey = generated.StorageKey,
+                    Status = StoredFileStatus.Verified,
+                    RefCount = 0,
+                    ZeroSince = DateTime.UtcNow,
+                    CreatedAt = DateTime.UtcNow,
+                };
+                _db.StoredFiles.Add(thumbStored);
+                await _db.SaveChangesAsync(ct);
+                att.ThumbnailFileId = thumbStored.Id;
+                att.Width = generated.Width;
+                att.Height = generated.Height;
+                await _db.SaveChangesAsync(ct);
+                thumb = thumbStored;
+            }
+        }
         if (thumb is null || thumb.Status == StoredFileStatus.Rejected)
             throw new ApiErrorException(StatusCodes.Status404NotFound, "thumbnail not found");
 

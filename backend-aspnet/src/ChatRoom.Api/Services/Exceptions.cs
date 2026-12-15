@@ -24,10 +24,12 @@ public class ApiErrorException : Exception
 {
     public int StatusCode { get; }
     public string Error { get; }
+    public int? RetryAfterSeconds { get; }
 
-    public ApiErrorException(int statusCode, string error)
+    public ApiErrorException(int statusCode, string error, int? retryAfterSeconds = null)
     {
         StatusCode = statusCode;
         Error = error;
+        RetryAfterSeconds = retryAfterSeconds;
     }
 }

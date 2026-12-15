@@ -31,7 +31,7 @@ public class RoomAccessService : IRoomAccessService
 
         // private/direct => must be a member
         var isMember = await _db.Rooms.AsNoTracking()
-            .AnyAsync(r => r.Id == room.Id && r.Members.Any(u => u.Id == userId), ct);
+            .AnyAsync(r => r.Id == room.Id && r.RoomMembers.Any(u => u.UserId == userId), ct);
         return isMember ? room : null;
     }
 
@@ -42,6 +42,6 @@ public class RoomAccessService : IRoomAccessService
         if (room.RoomType == RoomTypes.Public) return true;
 
         return await _db.Rooms.AsNoTracking()
-            .AnyAsync(r => r.Id == roomId && r.Members.Any(u => u.Id == userId), ct);
+            .AnyAsync(r => r.Id == roomId && r.RoomMembers.Any(u => u.UserId == userId), ct);
     }
 }

@@ -49,7 +49,21 @@ public class ExceptionHandlingMiddleware
             // Django view-style: { "error": "..." } with the view's status code.
             context.Response.StatusCode = ex.StatusCode;
             context.Response.ContentType = "application/json";
-            await context.Response.WriteAsJsonAsync(new { error = ex.Error });
+            
+            if (ex.StatusCode == StatusCodes.Status429TooManyRequests && ex.RetryAfterSeconds.HasValue)
+            {
+                context.Response.Headers["Retry-After"] = ex.RetryAfterSeconds.Value.ToString();
+                await context.Response.WriteAsJsonAsync(new { error = ex.Error, retry_after_seconds = ex.RetryAfterSeconds.Value });
+            }
+            else
+            {
+                // Surface any structured details attached to the exception
+                // (e.g. reset-password sets Data["reason"] = invalid|used|expired|superseded).
+                var body = new Dictionary<string, object?> { ["error"] = ex.Error };
+                foreach (System.Collections.DictionaryEntry entry in ex.Data)
+                    body[entry.Key.ToString()!] = entry.Value;
+                await context.Response.WriteAsJsonAsync(body);
+            }
         }
         catch (AmazonServiceException ex)
         {

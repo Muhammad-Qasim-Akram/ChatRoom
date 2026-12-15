@@ -7,7 +7,7 @@ namespace ChatRoom.Tests;
 public static class IntegrationHelpers
 {
     public static async Task<(string token, long userId, string username)> RegisterAndLoginAsync(
-        CustomWebApplicationFactory factory, string username, string email, string password = "MySecret123")
+        CustomWebApplicationFactory factory, string username, string email, string password = "MySecret123", bool configureSettings = true)
     {
         var client = factory.CreateClient();
 
@@ -28,11 +28,14 @@ public static class IntegrationHelpers
         var userId = profile.GetProperty("id").GetInt64();
 
         // Update settings for test users to be more permissive (allow adding to groups, no message approval required)
-        await client.PutAsJsonAsync("/api/chat/settings", new
+        if (configureSettings)
         {
-            add_to_groups = "everyone",
-            require_message_approval = false,
-        });
+            await client.PutAsJsonAsync("/api/chat/settings", new
+            {
+                add_to_groups = "everyone",
+                require_message_approval = false,
+            });
+        }
 
         return (token, userId, username);
     }

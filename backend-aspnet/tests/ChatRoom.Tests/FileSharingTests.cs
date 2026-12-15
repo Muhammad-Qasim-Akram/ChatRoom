@@ -172,8 +172,10 @@ public class FileSharingTests : IAsyncLifetime
 
         using (var db = _factory.CreateContext())
         {
-            var room = await db.Rooms.Include(item => item.Members).FirstAsync(item => item.Id == roomId);
-            room.Members.Remove(await db.Users.FindAsync(aliceId) ?? throw new InvalidOperationException());
+            var room = await db.Rooms.Include(item => item.RoomMembers).FirstAsync(item => item.Id == roomId);
+            var aliceMember = room.RoomMembers.FirstOrDefault(m => m.UserId == aliceId)
+                ?? throw new InvalidOperationException();
+            db.RoomMembers.Remove(aliceMember);
             await db.SaveChangesAsync();
         }
 

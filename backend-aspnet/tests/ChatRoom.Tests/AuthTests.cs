@@ -112,6 +112,39 @@ public class AuthTests : IAsyncLifetime
         Assert.Equal(userId, body.GetProperty("id").GetInt64());
     }
 
+    [Fact]
+    public async Task ForgotPassword_ResetLink_Uses_Fragment_Not_QueryString()
+    {
+        var client = _factory.CreateClient();
+        await client.PostAsJsonAsync("/api/auth/register/", new
+        {
+            username = "resetuser", email = "reset@test.com", password = "MySecret123", password2 = "MySecret123"
+        });
+
+        _factory.EmailSender.Clear();
+
+        var res = await client.PostAsJsonAsync("/api/auth/forgot-password", new { email = "reset@test.com" });
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+
+        var emails = _factory.EmailSender.SentEmails;
+        Assert.Single(emails);
+        
+        var htmlBody = emails[0].HtmlBody;
+        var textBody = emails[0].TextBody;
+        
+        // Assert the link uses fragment format (#token=)
+        Assert.Contains("#token=", htmlBody);
+        Assert.Contains("#token=", textBody);
+        
+        // Assert NO token in query string format (?token=)
+        Assert.DoesNotContain("?token=", htmlBody);
+        Assert.DoesNotContain("?token=", textBody);
+        
+        // Assert the link path is /reset-password
+        Assert.Contains("/reset-password#token=", htmlBody);
+        Assert.Contains("/reset-password#token=", textBody);
+    }
+
     private static async Task<string> Login(CustomWebApplicationFactory f, string u, string p)
     {
         var c = f.CreateClient();

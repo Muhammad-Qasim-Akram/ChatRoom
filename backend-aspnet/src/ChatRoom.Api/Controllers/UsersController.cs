@@ -3,6 +3,7 @@ using ChatRoom.Api.Dtos;
 using ChatRoom.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace ChatRoom.Api.Controllers;
 
@@ -17,6 +18,7 @@ public class UsersController : ControllerBase
     public UsersController(IRoomsService rooms) => _rooms = rooms;
 
     [HttpGet("search")]
+    [EnableRateLimiting("chat_search")]
     public async Task<ActionResult<List<UserSearchResultDto>>> Search([FromQuery] string q, CancellationToken ct)
     {
         var userId = long.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);

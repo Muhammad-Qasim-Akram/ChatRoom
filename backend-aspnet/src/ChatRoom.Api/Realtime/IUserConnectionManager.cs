@@ -10,6 +10,9 @@ public interface IUserConnectionManager
     Task SendToUserAsync(long userId, string json, CancellationToken ct);
     Task SendToUsersAsync(IEnumerable<long> userIds, string json, CancellationToken ct);
     Task SendToUserExceptAsync(long userId, string clientId, string json, CancellationToken ct);
+    Task CloseAllForUserAsync(long userId, CancellationToken ct);
+    Task CloseAllForUserExceptAsync(long userId, string? exceptClientId, CancellationToken ct);
+    Task CloseAllForUserFamilyAsync(long userId, string familyId, CancellationToken ct);
     bool IsConnected(long userId);
 }
 
@@ -83,6 +86,58 @@ public sealed class WebSocketUserConnectionManager : IUserConnectionManager
             catch (ObjectDisposedException)
             {
                 await RemoveAsync(userId, connection, CancellationToken.None);
+            }
+        }
+    }
+
+    public async Task CloseAllForUserAsync(long userId, CancellationToken ct)
+    {
+        if (_users.TryGetValue(userId, out var connections))
+        {
+            foreach (var connection in connections.Keys)
+            {
+                try
+                {
+                    if (connection.Socket.State == WebSocketState.Open)
+                        await connection.Socket.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Token revoked", CancellationToken.None);
+                    else if (connection.Socket.State == WebSocketState.CloseReceived)
+                        await connection.Socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "Token revoked", CancellationToken.None);
+                }
+                catch { }
+            }
+            connections.Clear();
+            ((ICollection<KeyValuePair<long, ConcurrentDictionary<RoomConnection, byte>>>)_users)
+                .Remove(new KeyValuePair<long, ConcurrentDictionary<RoomConnection, byte>>(userId, connections));
+        }
+    }
+
+    public async Task CloseAllForUserExceptAsync(long userId, string? exceptClientId, CancellationToken ct)
+    {
+        if (_users.TryGetValue(userId, out var connections))
+        {
+            foreach (var connection in connections.Keys.Where(c => c.ClientId != exceptClientId))
+            {
+                try
+                {
+                    if (connection.Socket.State == WebSocketState.Open)
+                        await connection.Socket.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Token revoked", CancellationToken.None);
+                    else if (connection.Socket.State == WebSocketState.CloseReceived)
+                        await connection.Socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "Token revoked", CancellationToken.None);
+                }
+                catch { }
+                connections.TryRemove(connection, out _);
+            }
+        }
+    }
+
+    public async Task CloseAllForUserFamilyAsync(long userId, string familyId, CancellationToken ct)
+    {
+        if (_users.TryGetValue(userId, out var connections))
+        {
+            foreach (var connection in connections.Keys.Where(c => c.FamilyId == familyId))
+            {
+                await connection.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Session revoked");
+                connections.TryRemove(connection, out _);
             }
         }
     }

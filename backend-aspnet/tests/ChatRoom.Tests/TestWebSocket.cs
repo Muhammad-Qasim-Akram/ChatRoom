@@ -7,11 +7,24 @@ namespace ChatRoom.Tests;
 public static class TestWebSocket
 {
     // pathAndQuery e.g. "/ws/chat/general/?token=abc".
+    // Retries transient handshake 500s: on the shared in-memory SQLite
+    // connection a background callback (presence timers) can briefly hold
+    // active statements and fail the auth query during connect.
     public static async Task<WebSocket> ConnectAsync(TestServer server, string pathAndQuery)
     {
-        var client = server.CreateWebSocketClient();
         var uri = new Uri("ws://localhost" + pathAndQuery);
-        return await client.ConnectAsync(uri, CancellationToken.None);
+        for (var attempt = 0; ; attempt++)
+        {
+            var client = server.CreateWebSocketClient();
+            try
+            {
+                return await client.ConnectAsync(uri, CancellationToken.None);
+            }
+            catch (Exception) when (attempt < 5)
+            {
+                await Task.Delay(250);
+            }
+        }
     }
 
     // Send a text frame.

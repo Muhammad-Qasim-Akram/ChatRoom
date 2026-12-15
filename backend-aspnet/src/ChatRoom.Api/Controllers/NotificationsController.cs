@@ -16,9 +16,36 @@ public class NotificationsController : ControllerBase
 
     static long UserId(ClaimsPrincipal u) => long.Parse(u.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
+    // Phase 3C: legacy bare-array unread list when no pagination params are given;
+    // paged {items, next_cursor} when cursor/limit/unread_only is supplied.
     [HttpGet]
-    public async Task<ActionResult<List<NotificationDto>>> List(CancellationToken ct)
-        => Ok(await _notifications.ListUnreadAsync(UserId(User), ct));
+    public async Task<IActionResult> List(
+        [FromQuery] string? cursor,
+        [FromQuery] int? limit,
+        [FromQuery] bool? unread_only,
+        CancellationToken ct)
+    {
+        if (cursor is null && limit is null && unread_only is null)
+            return Ok(await _notifications.ListUnreadAsync(UserId(User), ct));
+
+        return Ok(await _notifications.ListPagedAsync(
+            UserId(User), cursor, limit ?? 20, unread_only ?? false, ct));
+    }
+
+    [HttpPost("{id:long}/read")]
+    public async Task<ActionResult<NotificationDto>> MarkReadOne(long id, CancellationToken ct)
+        => Ok(await _notifications.MarkReadAsync(UserId(User), id, ct));
+
+    [HttpDelete("{id:long}")]
+    public async Task<IActionResult> DeleteOne(long id, CancellationToken ct)
+    {
+        await _notifications.DeleteAsync(UserId(User), id, ct);
+        return NoContent();
+    }
+
+    [HttpPost("clear")]
+    public async Task<IActionResult> Clear(CancellationToken ct)
+        => Ok(new { cleared = await _notifications.ClearAsync(UserId(User), ct) });
 
     [HttpPost("read")]
     public async Task<IActionResult> MarkRead(CancellationToken ct)

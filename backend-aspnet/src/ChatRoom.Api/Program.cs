@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using ChatRoom.Api.BackgroundServices;
@@ -18,6 +19,12 @@ using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Load user secrets in every environment (CreateBuilder only adds them in
+// Development). On a deployed server no secrets file exists, so this is a
+// no-op there; locally it lets a Production run use the same secrets
+// (Jwt:SigningKey, ConnectionStrings:Default, Email:*, ...) without env vars.
+builder.Configuration.AddUserSecrets<Program>();
+
 // ---------------------------------------------------------------------------
 // SERVICES (dependency injection container).
 // In Django you "import" things and they are globally available; in ASP.NET you
@@ -28,7 +35,38 @@ var builder = WebApplication.CreateBuilder(args);
 // This single policy replaces the need for per-field naming in every DTO.
 builder.Services.AddControllers()
     .AddJsonOptions(o =>
-        o.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower);
+    {
+        o.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower;
+        // All DateTime values serialize as UTC ISO-8601 with trailing 'Z'.
+        o.JsonSerializerOptions.Converters.Add(new UtcDateTimeJsonConverter());
+    });
+
+// Model-binding validation uses the same DRF-style shape as service validation:
+// 400 { "snake_case_field": ["message"] } instead of ASP.NET ProblemDetails.
+builder.Services.Configure<Microsoft.AspNetCore.Mvc.ApiBehaviorOptions>(o =>
+{
+    o.InvalidModelStateResponseFactory = context =>
+    {
+        var errors = context.ModelState
+            .Where(e => e.Value?.Errors.Count > 0)
+            .ToDictionary(
+                e => ToSnakeCaseField(e.Key),
+                e => e.Value!.Errors.Select(x => x.ErrorMessage).ToArray());
+        return new Microsoft.AspNetCore.Mvc.BadRequestObjectResult(errors);
+    };
+});
+
+static string ToSnakeCaseField(string key)
+{
+    var name = key.StartsWith("$.") ? key[2..] : key;
+    var sb = new System.Text.StringBuilder();
+    foreach (var c in name)
+    {
+        if (char.IsUpper(c) && sb.Length > 0) sb.Append('_');
+        sb.Append(char.ToLowerInvariant(c));
+    }
+    return sb.ToString();
+}
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
@@ -50,6 +88,16 @@ builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection("Jwt"));
 
 // Auth options
 builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection("Auth"));
+builder.Services.Configure<SignupOptions>(builder.Configuration.GetSection("Signup"));
+builder.Services.Configure<PasswordResetOptions>(builder.Configuration.GetSection("PasswordReset"));
+builder.Services.Configure<RoomsOptions>(builder.Configuration.GetSection("Rooms"));
+builder.Services.Configure<MessagesOptions>(builder.Configuration.GetSection("Messages"));
+builder.Services.Configure<ReactionsOptions>(builder.Configuration.GetSection("Reactions"));
+builder.Services.Configure<WebSocketsOptions>(builder.Configuration.GetSection("WebSockets"));
+builder.Services.Configure<RequestsOptions>(builder.Configuration.GetSection("Requests"));
+builder.Services.Configure<ReportsOptions>(builder.Configuration.GetSection("Reports"));
+builder.Services.AddSingleton<IWsTicketService>(sp =>
+    new InMemoryWsTicketService(sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<WebSocketsOptions>>().Value));
 
 // Email options
 builder.Services.Configure<EmailOptions>(builder.Configuration.GetSection("Email"));
@@ -67,8 +115,14 @@ builder.Services.AddRateLimiter(options =>
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
     options.OnRejected = async (context, token) =>
     {
-        context.HttpContext.Response.Headers["Retry-After"] = "60";
-        await ValueTask.CompletedTask;
+        var window = 60;
+        if (context.Lease.TryGetMetadata("RetryAfter", out object? metadata) && metadata is TimeSpan ts)
+        {
+            window = (int)ts.TotalSeconds;
+        }
+        context.HttpContext.Response.Headers["Retry-After"] = window.ToString();
+        context.HttpContext.Response.ContentType = "application/json";
+        await context.HttpContext.Response.WriteAsJsonAsync(new { error = "rate_limited", retry_after_seconds = window }, token);
     };
 
     // Named policies for auth endpoints (configured via AuthOptions)
@@ -137,6 +191,113 @@ builder.Services.AddRateLimiter(options =>
         o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
         o.QueueLimit = 0;
     });
+
+    // Signup policies (configured via SignupOptions)
+    var signupOptions = builder.Configuration.GetSection("Signup").Get<SignupOptions>() ?? new SignupOptions();
+    options.AddFixedWindowLimiter("signup_start", o =>
+    {
+        o.PermitLimit = signupOptions.MaxRequestsPerIpPerDay;
+        o.Window = TimeSpan.FromHours(24);
+        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+        o.QueueLimit = 0;
+    });
+    options.AddFixedWindowLimiter("signup_validate", o =>
+    {
+        o.PermitLimit = 30;
+        o.Window = TimeSpan.FromMinutes(1);
+        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+        o.QueueLimit = 0;
+    });
+    options.AddFixedWindowLimiter("signup_complete", o =>
+    {
+        o.PermitLimit = 10;
+        o.Window = TimeSpan.FromMinutes(1);
+        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+        o.QueueLimit = 0;
+    });
+
+    // Room endpoints (per-user partitions, configured via RoomsOptions).
+    var roomsOptions = builder.Configuration.GetSection("Rooms").Get<RoomsOptions>() ?? new RoomsOptions();
+
+    string PartitionKey(HttpContext ctx) =>
+        ctx.User.FindFirstValue(ClaimTypes.NameIdentifier)
+        ?? ctx.Connection.RemoteIpAddress?.ToString()
+        ?? "anonymous";
+
+    options.AddPolicy("rooms_join", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = roomsOptions.Join.PermitLimit,
+        Window = TimeSpan.FromSeconds(roomsOptions.Join.WindowSeconds),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
+    options.AddPolicy("rooms_discover", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = roomsOptions.Discover.PermitLimit,
+        Window = TimeSpan.FromSeconds(roomsOptions.Discover.WindowSeconds),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
+    options.AddPolicy("rooms_mark_read", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = roomsOptions.MarkRead.PermitLimit,
+        Window = TimeSpan.FromSeconds(roomsOptions.MarkRead.WindowSeconds),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
+    // Phase 1 hardening item 3: user search / room member search / profile lookup.
+    options.AddPolicy("chat_search", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = roomsOptions.Search.PermitLimit,
+        Window = TimeSpan.FromSeconds(roomsOptions.Search.WindowSeconds),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
+    options.AddPolicy("chat_profile", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = roomsOptions.Profile.PermitLimit,
+        Window = TimeSpan.FromSeconds(roomsOptions.Profile.WindowSeconds),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
+    // Phase 2: ticket issuance (per user) and presence lookups (per user).
+    options.AddPolicy("ws_ticket", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = 30,
+        Window = TimeSpan.FromSeconds(60),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
+    options.AddPolicy("chat_presence", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = roomsOptions.Profile.PermitLimit,
+        Window = TimeSpan.FromSeconds(roomsOptions.Profile.WindowSeconds),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
+    // Phase 3: requests/blocks/reports per-user limits.
+    options.AddPolicy("chat_requests", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = 30,
+        Window = TimeSpan.FromSeconds(60),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
+    options.AddPolicy("chat_blocks", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = 30,
+        Window = TimeSpan.FromSeconds(60),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
+    // Phase 4: session list/revoke.
+    options.AddPolicy("auth_sessions", ctx => RateLimitPartition.GetFixedWindowLimiter(PartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = 60,
+        Window = TimeSpan.FromSeconds(60),
+        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+        QueueLimit = 0,
+    }));
 });
 
 // Forwarded headers for correct client IP behind reverse proxy
@@ -170,16 +331,38 @@ builder.Services.AddSingleton<IPasswordHasher<User>, DjangoPasswordHasher>(); //
 builder.Services.AddScoped<ITokenService, TokenService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 
+// Token version cache for access token revocation (Fix 4)
+builder.Services.AddMemoryCache();
+builder.Services.AddScoped<ITokenVersionCache, TokenVersionCache>();
+
 // Email services
 builder.Services.AddSingleton<IEmailQueue, ChannelEmailQueue>();
 builder.Services.AddHostedService<EmailBackgroundService>();
-if (builder.Environment.IsDevelopment())
+var emailOptions = builder.Configuration.GetSection("Email").Get<EmailOptions>() ?? new EmailOptions();
+var smtpValues = new Dictionary<string, string?>
 {
-    builder.Services.AddSingleton<IEmailSender, ConsoleEmailSender>();
+    ["Email:Host"] = emailOptions.Host,
+    ["Email:User"] = emailOptions.User,
+    ["Email:Password"] = emailOptions.Password,
+    ["Email:From"] = emailOptions.From,
+};
+var missingSmtpValues = smtpValues
+    .Where(kv => string.IsNullOrWhiteSpace(kv.Value))
+    .Select(kv => kv.Key)
+    .ToArray();
+if (missingSmtpValues.Length == 0)
+{
+    builder.Services.AddSingleton<IEmailSender, SmtpEmailSender>();
+}
+else if (missingSmtpValues.Length < smtpValues.Count)
+{
+    throw new InvalidOperationException(
+        $"Incomplete SMTP configuration. Missing: {string.Join(", ", missingSmtpValues)}. " +
+        "Set Email:Host, Email:User, Email:Password, and Email:From together via user-secrets or environment variables.");
 }
 else
 {
-    builder.Services.AddSingleton<IEmailSender, SmtpEmailSender>();
+    builder.Services.AddSingleton<IEmailSender, ConsoleEmailSender>();
 }
 
 // Chat services (rooms, messages, reactions, notifications, profile).
@@ -187,6 +370,8 @@ builder.Services.AddScoped<IRoomAccessService, RoomAccessService>(); // single v
 builder.Services.AddScoped<IRoomsService, RoomsService>();
 builder.Services.AddScoped<IMessagesService, MessagesService>();
 builder.Services.AddScoped<IReactionsService, ReactionsService>();
+builder.Services.AddScoped<IMessageRequestsService, MessageRequestsService>();
+builder.Services.AddScoped<IBlocksService, BlocksService>();
 builder.Services.AddScoped<INotificationsService, NotificationsService>();
 builder.Services.AddScoped<IProfileService, ProfileService>();
 builder.Services.AddScoped<ISettingsService, SettingsService>();
@@ -195,6 +380,8 @@ builder.Services.Configure<CallsOptions>(builder.Configuration.GetSection("Calls
 builder.Services.Configure<LiveKitOptions>(builder.Configuration.GetSection("LiveKit"));
 builder.Services.AddSingleton<ICallProvider, LiveKitCallProvider>();
 builder.Services.AddSingleton<ICallInviteRateLimiter, InMemoryCallInviteRateLimiter>();
+builder.Services.AddSingleton<MessageSendRateLimiter>(sp =>
+    new MessageSendRateLimiter(sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<MessagesOptions>>().Value));
 builder.Services.AddScoped<ICallsService, CallsService>();
 
 // Realtime: swappable connection manager (raw WebSocket now, SignalR later) + per-request service.
@@ -250,6 +437,15 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 
+// Apply pending EF migrations on startup (non-Testing environments only;
+// tests replace the DbContext with SQLite + EnsureCreated).
+if (!app.Environment.IsEnvironment("Testing"))
+{
+    using var scope = app.Services.CreateScope();
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    await db.Database.MigrateAsync();
+}
+
 // ---------------------------------------------------------------------------
 // HTTP PIPELINE (middleware order matters — the ASP.NET equivalent of Django's
 // MIDDLEWARE list; order here is the order requests flow through).
@@ -286,6 +482,7 @@ app.UseWebSockets();                       // enable raw WebSocket support (Djan
 app.UseMiddleware<ChatWebSocketMiddleware>(); // handles ws/chat/{slug}/?token=...
 
 app.UseAuthentication(); // must come before UseAuthorization
+app.UseMiddleware<TokenVersionValidationMiddleware>(); // validate token version (Fix 4)
 app.UseAuthorization();
 
 app.MapControllers();

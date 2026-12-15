@@ -1,0 +1,3 @@
+Request 3: OK - {"message":"if an account with that email exists, a notice has been sent"}
+Request 5: TooManyRequests - {"error":"signup_limit_reached"}
+Emails after 5th: 0

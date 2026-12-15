@@ -1,68 +1,106 @@
 import React from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { AppShell } from './components/layout/NavigationSidebar';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { ThemeProvider } from './theme/ThemeContext';
 import { UserRealtimeProvider } from './context/UserRealtimeContext';
-import ForgotPasswordPage from './pages/ForgotPasswordPage';
-import LoginPage from './pages/LoginPage';
-import RegisterPage from './pages/RegisterPage';
-import VerifyEmailPage from './pages/VerifyEmailPage';
-import ChatPage from './pages/ChatPage';
-import RoomsPage from './pages/RoomsPage';
-const CallSmokePage = React.lazy(() => import('./pages/CallSmokePage'));
+import { LogoDefs, LogoMark, Wordmark } from './proto/Brand';
+import AuthScreen from './proto/AuthScreen';
+import ChatRoomApp from './proto/ChatRoomApp';
+
+function PrototypeSplash() {
+  return (
+    <div id="splash" role="status" aria-live="polite">
+      <h2 className="brand d" style={{ fontSize: 28 }}>
+        <LogoMark />
+        <Wordmark />
+      </h2>
+      <div className="mk" aria-hidden="true">
+        {[0, 1, 2, 3, 4].map((i) => (
+          <i key={i} style={{ '--i': i } as React.CSSProperties} />
+        ))}
+      </div>
+      <p>Getting your rooms ready…</p>
+    </div>
+  );
+}
+
+function tokenFromLocation(): string {
+  try {
+    const hash = window.location.hash.replace(/^#/, '');
+    const fromHash = new URLSearchParams(hash).get('token');
+    if (fromHash) return fromHash;
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+function CompleteScreen() {
+  const location = useLocation();
+  void location;
+  return <AuthScreen mode="complete" token={tokenFromLocation()} />;
+}
+
+function ResetScreen() {
+  const location = useLocation();
+  void location;
+  return <AuthScreen mode="reset" token={tokenFromLocation()} />;
+}
 
 function AppRoutes() {
   const { user, loading } = useAuth();
 
   if (loading) {
-    return <div className="loading-screen">Loading…</div>;
-  }
-
-  if (!user) {
     return (
-      <Routes>
-        <Route path="/" element={<Navigate to="/login" replace />} />
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="/register" element={<RegisterPage />} />
-        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-        <Route path="/verify-email" element={<VerifyEmailPage />} />
-        <Route path="*" element={<Navigate to="/login" replace />} />
-      </Routes>
+      <>
+        <LogoDefs />
+        <PrototypeSplash />
+      </>
     );
   }
 
   return (
-    <AppShell>
+    <>
+      <LogoDefs />
       <Routes>
-        <Route path="/" element={<Navigate to="/rooms" replace />} />
-        <Route path="/login" element={<Navigate to="/rooms" replace />} />
-        <Route path="/register" element={<Navigate to="/rooms" replace />} />
-        <Route path="/rooms" element={<RoomsPage />} />
-        <Route path="/rooms/:slug" element={<ChatPage />} />
-        {process.env.NODE_ENV === 'development' && (
-          <Route
-            path="/__call-smoke"
-            element={
-              <React.Suspense fallback={<div className="loading-screen">Loading call smoke harness…</div>}>
-                <CallSmokePage />
-              </React.Suspense>
-            }
-          />
+        {!user ? (
+          <>
+            <Route path="/complete-signup" element={<CompleteScreen />} />
+            <Route path="/signup/complete" element={<CompleteScreen />} />
+            <Route path="/reset-password" element={<ResetScreen />} />
+            <Route path="/login" element={<AuthScreen mode="login" token="" />} />
+            <Route path="/signup" element={<AuthScreen mode="signup" token="" />} />
+            <Route path="/register" element={<Navigate to="/signup" replace />} />
+            <Route path="/forgot-password" element={<AuthScreen mode="forgot" token="" />} />
+            <Route path="/" element={<Navigate to="/login" replace />} />
+            <Route path="*" element={<Navigate to="/login" replace />} />
+          </>
+        ) : (
+          <>
+            <Route path="/complete-signup" element={<CompleteScreen />} />
+            <Route path="/signup/complete" element={<CompleteScreen />} />
+            <Route path="/reset-password" element={<ResetScreen />} />
+            <Route path="/" element={<Navigate to="/rooms" replace />} />
+            <Route path="/rooms" element={<ChatRoomApp />} />
+            <Route path="/rooms/:slug" element={<ChatRoomApp />} />
+            <Route path="*" element={<Navigate to="/rooms" replace />} />
+          </>
         )}
-        <Route path="*" element={<Navigate to="/rooms" replace />} />
       </Routes>
-    </AppShell>
+    </>
   );
 }
 
 export default function App() {
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <UserRealtimeProvider>
-          <AppRoutes />
-        </UserRealtimeProvider>
-      </BrowserRouter>
-    </AuthProvider>
+    <ThemeProvider>
+      <AuthProvider>
+        <BrowserRouter>
+          <UserRealtimeProvider>
+            <AppRoutes />
+          </UserRealtimeProvider>
+        </BrowserRouter>
+      </AuthProvider>
+    </ThemeProvider>
   );
 }

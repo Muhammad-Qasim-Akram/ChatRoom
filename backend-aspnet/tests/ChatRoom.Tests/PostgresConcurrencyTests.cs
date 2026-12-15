@@ -91,6 +91,7 @@ public class PostgresConcurrencyTests : IAsyncLifetime
         var user = new User
         {
             Username = "race_user", Email = "race@x.com", Password = "x",
+            NormalizedUsername = "RACE_USER", NormalizedEmail = "RACE@X.COM",
             IsActive = true, DateJoined = DateTime.UtcNow,
         };
         db.Users.Add(user);
@@ -100,7 +101,7 @@ public class PostgresConcurrencyTests : IAsyncLifetime
             Name = "race-room", Slug = "race-room", RoomType = RoomTypes.Public,
             CreatedAt = DateTime.UtcNow, CreatedBy = user.Id,
         };
-        room.Members.Add(user);
+        room.RoomMembers.Add(new RoomMember { User = user, Role = RoomRoles.Owner, JoinedAt = DateTime.UtcNow });
         db.Rooms.Add(room);
         await db.SaveChangesAsync();
         _userId = user.Id;
@@ -325,6 +326,8 @@ public class PostgresConcurrencyTests : IAsyncLifetime
                 Username = "race_call_user",
                 Email = "race-call@x.com",
                 Password = "x",
+                NormalizedUsername = "RACE_CALL_USER",
+                NormalizedEmail = "RACE-CALL@X.COM",
                 IsActive = true,
                 DateJoined = DateTime.UtcNow,
             };
@@ -342,8 +345,8 @@ public class PostgresConcurrencyTests : IAsyncLifetime
                 CreatedBy = _userId,
             };
             var firstUser = await setup.Users.FirstAsync(user => user.Id == _userId);
-            directRoom.Members.Add(firstUser);
-            directRoom.Members.Add(secondUser);
+            directRoom.RoomMembers.Add(new RoomMember { User = firstUser, Role = RoomRoles.Owner, JoinedAt = DateTime.UtcNow });
+            directRoom.RoomMembers.Add(new RoomMember { User = secondUser, Role = RoomRoles.Member, JoinedAt = DateTime.UtcNow });
             setup.Rooms.Add(directRoom);
             await setup.SaveChangesAsync();
             directRoomId = directRoom.Id;

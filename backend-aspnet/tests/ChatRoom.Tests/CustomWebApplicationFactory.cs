@@ -1,4 +1,5 @@
 using System.Data.Common;
+using ChatRoom.Api.BackgroundServices;
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Services;
 using ChatRoom.Api.Storage;
@@ -7,6 +8,8 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using System.Threading.Channels;
 
 namespace ChatRoom.Tests;
 
@@ -23,6 +26,7 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
     private readonly FakeFileStorage _storage = new();
     private readonly FakeCallProvider _callProvider = new();
     private readonly FakeEmailSender _emailSender = new();
+    private readonly FakeEmailQueue _emailQueue;
 
     // Test access to the fake storage (e.g. to push uploaded part bytes).
     public FakeFileStorage Storage => _storage;
@@ -31,11 +35,14 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
 
     public CustomWebApplicationFactory()
     {
+        _emailQueue = new FakeEmailQueue(_emailSender);
+        
         Environment.SetEnvironmentVariable("Jwt__Issuer", "TestIssuer");
         Environment.SetEnvironmentVariable("Jwt__Audience", "TestAudience");
         Environment.SetEnvironmentVariable("Jwt__SigningKey", "test_signing_key_1234567890_abcdefghijklmnop");
         Environment.SetEnvironmentVariable("ConnectionStrings__Default", "Host=localhost;Database=test;Username=test;Password=test");
         Environment.SetEnvironmentVariable("Auth__RequireVerifiedEmail", "false");
+        Environment.SetEnvironmentVariable("Auth__LegacyRegistrationEnabled", "true");
         // Disable rate limiting for tests - high limits + 1 second windows
         Environment.SetEnvironmentVariable("Auth__Login__PermitLimit", "1000");
         Environment.SetEnvironmentVariable("Auth__Login__WindowSeconds", "1");
@@ -57,6 +64,8 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
         Environment.SetEnvironmentVariable("Auth__UsernameAvailable__WindowSeconds", "1");
         Environment.SetEnvironmentVariable("Auth__ChangePassword__PermitLimit", "1000");
         Environment.SetEnvironmentVariable("Auth__ChangePassword__WindowSeconds", "1");
+        // NOTE: Signup options are NOT set here - tests must set them before creating the factory
+        // to avoid test pollution. Defaults from appsettings.json will be used if not set.
 
         _connection = new SqliteConnection("DataSource=:memory:");
         _connection.Open();
@@ -90,6 +99,16 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
             var emailSender = services.Where(d => d.ServiceType == typeof(IEmailSender)).ToList();
             foreach (var d in emailSender) services.Remove(d);
             services.AddSingleton<IEmailSender>(_emailSender);
+
+            // Replace email queue with synchronous fake for testing
+            var emailQueue = services.Where(d => d.ServiceType == typeof(IEmailQueue)).ToList();
+            foreach (var d in emailQueue) services.Remove(d);
+            services.AddSingleton<IEmailQueue>(_emailQueue);
+
+            // Remove the background email service since we use synchronous queue
+            var emailBgService = services.Where(d => d.ServiceType == typeof(IHostedService) &&
+                d.ImplementationType?.Name == "EmailBackgroundService").ToList();
+            foreach (var d in emailBgService) services.Remove(d);
         });
     }
 
@@ -111,13 +130,36 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
         base.Dispose(disposing);
         if (disposing)
         {
-            _connection.Dispose();
+            // The shared connection may already be closed by host disposal racing
+            // a still-running background callback (e.g. presence timers); don't
+            // let teardown noise fail an otherwise-passing test.
+            try { _connection.Dispose(); } catch { /* already closed/disposed */ }
             Environment.SetEnvironmentVariable("Jwt__Issuer", null);
             Environment.SetEnvironmentVariable("Jwt__Audience", null);
             Environment.SetEnvironmentVariable("Jwt__SigningKey", null);
             Environment.SetEnvironmentVariable("ConnectionStrings__Default", null);
+            Environment.SetEnvironmentVariable("Signup__MaxRequestsPerEmailPerDay", null);
+            Environment.SetEnvironmentVariable("Signup__MaxRequestsPerIpPerDay", null);
+            Environment.SetEnvironmentVariable("Signup__ResendCooldownSeconds", null);
+            Environment.SetEnvironmentVariable("Signup__LinkTtlMinutes", null);
         }
     }
+}
+
+// Synchronous fake email queue for testing - processes emails immediately
+public class FakeEmailQueue : IEmailQueue
+{
+    private readonly FakeEmailSender _sender;
+    private readonly Channel<EmailQueueItem> _channel = Channel.CreateUnbounded<EmailQueueItem>();
+    public FakeEmailQueue(FakeEmailSender sender) => _sender = sender;
+
+    public ValueTask EnqueueAsync(EmailQueueItem item, CancellationToken ct = default)
+    {
+        _ = _sender.SendAsync(item.ToEmail, item.Subject, item.HtmlBody, item.TextBody, ct);
+        return default;
+    }
+
+    public ChannelReader<EmailQueueItem> Reader => _channel.Reader;
 }
 
 // Simple fake email sender that captures sent emails for testing

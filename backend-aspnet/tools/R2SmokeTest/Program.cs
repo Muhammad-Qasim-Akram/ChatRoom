@@ -571,7 +571,7 @@ async Task CleanupAsync()
         .Where(message => testRoomIds.Contains(message.RoomId) && testUserIds.Contains(message.SenderId))
         .ToListAsync();
     var roomsToRemove = await db.Rooms
-        .Include(room => room.Members)
+        .Include(room => room.RoomMembers)
         .Where(room => testRoomIds.Contains(room.Id))
         .ToListAsync();
     var usersToRemove = await db.Users

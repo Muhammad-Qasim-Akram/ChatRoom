@@ -26,8 +26,22 @@ public class Room
     // "created_by": the user who created the room (only they can add members). Nullable for old rows.
     public long? CreatedBy { get; set; }
 
+    // Step 3: Room description (max 200 chars, plain text) and tags (max 5, each 2-20 chars)
+    public string? Description { get; set; }
+    public string? Tags { get; set; } // Comma-separated lowercase tags, stored as text
+
+    // Step 3: Last message tracking for efficient room list sorting and previews
+    public long? LastMessageId { get; set; }
+    public DateTime? LastMessageAt { get; set; }
+
     // Many-to-many with User via the Django join table "chat_room_members".
-    public ICollection<User> Members { get; set; } = new List<User>();
+    // Step 3: Now explicit via RoomMember entity with role, joined_at, last_read_message_id
+    public ICollection<RoomMember> RoomMembers { get; set; } = new List<RoomMember>();
     public ICollection<Message> Messages { get; set; } = new List<Message>();          // related_name='messages'
     public ICollection<Notification> Notifications { get; set; } = new List<Notification>(); // related_name='notifications'
+
+    // Helper to get tags as list (parsed from comma-separated string)
+    public List<string> TagList => string.IsNullOrWhiteSpace(Tags) 
+        ? new List<string>() 
+        : Tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
 }

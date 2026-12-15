@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
 
 namespace ChatRoom.Api.Dtos;
 
@@ -14,6 +15,10 @@ public class RoomDto
     public int MessageCount { get; set; }   // "message_count"
     public int MembersCount { get; set; }   // "members_count"
     public string Type { get; set; } = "public"; // "type": public | private | direct
+    
+    // Step 3: Description and tags
+    public string? Description { get; set; }
+    public List<string> Tags { get; set; } = new();
 }
 
 public class RoomDetailDto : RoomDto
@@ -51,11 +56,23 @@ public class NotificationDto
 {
     public long Id { get; set; }
     public string SenderUsername { get; set; } = "";
-    public string NotifType { get; set; } = "";   // "notif_type"
+    public string NotifType { get; set; } = "";   // "notif_type" (legacy, mirrors type)
     public string Preview { get; set; } = "";
     public string? RoomSlug { get; set; }         // "room_slug" (nullable)
     public bool IsRead { get; set; }              // "is_read"
     public DateTime CreatedAt { get; set; }
+    // Phase 3C additions (additive).
+    public string Type { get; set; } = "message";
+    public JsonElement? Payload { get; set; }
+    public long? ActorId { get; set; }
+    public string? ActorUsername { get; set; }
+    public DateTime? ReadAt { get; set; }
+}
+
+public class NotificationListResponseDto
+{
+    public List<NotificationDto> Items { get; set; } = new();
+    public string? NextCursor { get; set; }
 }
 
 public class UserProfileDto
@@ -96,6 +113,10 @@ public class CreateRoomRequest
 
     // Usernames to add. Exactly 1 other user => a direct room.
     public List<string>? Members { get; set; }
+
+    // Step 3: Optional description (max 200 chars) and tags (max 5)
+    public string? Description { get; set; }
+    public List<string>? Tags { get; set; }
 }
 
 public class AddMembersRequest
@@ -138,4 +159,158 @@ public class UpdateSettingsRequest
     public bool? NotifyDesktop { get; set; }
     public bool? NotifyMentionsOnly { get; set; }
     public string? Theme { get; set; }
+}
+
+// ---- Phase 2 presence ----
+
+public class PresenceDto
+{
+    public string Username { get; set; } = "";
+    public bool IsOnline { get; set; }
+}
+
+// ---- Step 3: Room list, read state, discover, members ----
+
+public class LastMessagePreviewDto
+{
+    public long Id { get; set; }
+    public string Kind { get; set; } = "text"; // text | voice | file | call_log
+    public string Preview { get; set; } = ""; // Plain text, max 120 chars
+    public string SenderUsername { get; set; } = "";
+    public string SenderDisplayName { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+}
+
+public class PeerDto
+{
+    public string Username { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public string AvatarUrl { get; set; } = "";
+    public bool? IsOnline { get; set; } // Only present if peer has show_online=true
+}
+
+public class MemberPreviewDto
+{
+    public string Username { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public string AvatarUrl { get; set; } = "";
+}
+
+public class RoomListItemDto
+{
+    public long Id { get; set; }
+    public string Name { get; set; } = "";
+    public string Slug { get; set; } = "";
+    public string Type { get; set; } = "public";
+    public string? Description { get; set; }
+    public List<string> Tags { get; set; } = new();
+    public DateTime CreatedAt { get; set; }
+    public int MemberCount { get; set; }
+    public string Role { get; set; } = "member"; // owner | member (caller's role)
+    public LastMessagePreviewDto? LastMessage { get; set; }
+    public DateTime? LastMessageAt { get; set; }
+    public int UnreadCount { get; set; }
+    public bool Muted { get; set; } // Phase 3C: caller's mute on this room is active
+    public PeerDto? Peer { get; set; } // For direct rooms only
+    public List<MemberPreviewDto> MemberPreviews { get; set; } = new(); // For non-direct rooms, up to 3
+}
+
+public class RoomListResponseDto
+{
+    public List<RoomListItemDto> Items { get; set; } = new();
+    public string? NextCursor { get; set; }
+}
+
+public class UpdateRoomRequest
+{
+    public string? Name { get; set; }
+    public string? Description { get; set; }
+    public List<string>? Tags { get; set; }
+}
+
+public class MarkReadRequest
+{
+    public long UpToMessageId { get; set; }
+}
+
+public class MarkReadResponseDto
+{
+    public int UnreadCount { get; set; }
+}
+
+public class DiscoverRoomDto
+{
+    public string Name { get; set; } = "";
+    public string Slug { get; set; } = "";
+    public string? Description { get; set; }
+    public List<string> Tags { get; set; } = new();
+    public int MemberCount { get; set; }
+    public List<MemberPreviewDto> MemberPreviews { get; set; } = new();
+    public DateTime CreatedAt { get; set; }
+}
+
+public class DiscoverResponseDto
+{
+    public List<DiscoverRoomDto> Items { get; set; } = new();
+    public string? NextCursor { get; set; }
+}
+
+public class RoomMemberDto
+{
+    public string Username { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public string AvatarUrl { get; set; } = "";
+    public string Role { get; set; } = "member"; // owner | member
+    public DateTime JoinedAt { get; set; }
+    public bool? IsOnline { get; set; } // Only present if show_online=true
+}
+
+public class RoomMembersResponseDto
+{
+    public List<RoomMemberDto> Items { get; set; } = new();
+    public string? NextCursor { get; set; }
+}
+
+// ---- Phase 3A: message requests ----
+
+public class CreateMessageRequestRequest
+{
+    public string ToUsername { get; set; } = "";
+    public string? FirstMessage { get; set; }
+}
+
+public class MessageRequestDto
+{
+    public long Id { get; set; }
+    public string FromUsername { get; set; } = "";
+    public string ToUsername { get; set; } = "";
+    public string Status { get; set; } = "pending";
+    public string FirstMessage { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+    public DateTime ExpiresAt { get; set; }
+    public DateTime? RespondedAt { get; set; }
+}
+
+// ---- Phase 3B: blocks + reports ----
+
+public class BlockDto
+{
+    public string Username { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+}
+
+public class CreateReportRequest
+{
+    public string Username { get; set; } = "";
+    public string Reason { get; set; } = "";
+    public string? Details { get; set; }
+    public long? MessageId { get; set; }
+}
+
+public class ReportDto
+{
+    public long Id { get; set; }
+    public string Username { get; set; } = "";
+    public string Reason { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
 }

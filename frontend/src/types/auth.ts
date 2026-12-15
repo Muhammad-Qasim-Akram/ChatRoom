@@ -1,5 +1,4 @@
-// Auth boundary types. Match C# Dtos/AuthDtos.cs exactly (snake_case JSON).
-// C# long -> JavaScript number. C# DateTime (REST) -> ISO-8601 string.
+// Auth boundary types. snake_case JSON, matching the C# DTOs.
 
 export interface RegisterRequest {
   username: string;
@@ -21,17 +20,43 @@ export interface LogoutRequest {
   refresh: string | null;
 }
 
-// Response body for /login and /refresh: { "access": "...", "refresh": "..." }
 export interface TokenResponse {
   access: string;
   refresh: string;
 }
 
-// Response body for /register and /profile.
-// REST date_joined is ISO-8601 (System.Text.Json default for DateTime).
 export interface UserResponse {
   id: number;
   username: string;
   email: string;
   date_joined: string;
+  email_verified_at: string | null;
+}
+
+export interface MessageResponse {
+  message: string;
+}
+
+export type LinkReason = 'expired' | 'used' | 'superseded' | 'invalid';
+
+export interface LinkValidateResponse {
+  valid: boolean;
+  masked_email: string | null;
+  expires_at: string | null; // UTC; may arrive without a trailing "Z"
+  reason: LinkReason | null;
+}
+
+export interface SignupCompleteRequest {
+  token: string;
+  username: string;
+  password: string;
+}
+
+export interface ResetPasswordRequest {
+  token: string;
+  new_password: string;
+}
+
+export interface UsernameAvailableResponse {
+  available: boolean;
 }
