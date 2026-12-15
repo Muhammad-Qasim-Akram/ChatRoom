@@ -93,10 +93,16 @@ function VoiceNote({ attachment }: { attachment: VMAttachment }) {
   const [currentTime, setCurrentTime] = useState(0);
   const bars = React.useMemo(
     () =>
-      Array.from({ length: 34 }, (_, i) => ({
-        h: 6 + Math.abs(Math.sin(i * 1.7 + attachment.id)) * 20,
-        i,
-      })),
+      Array.from(
+        {
+          length:
+            typeof window !== 'undefined' && window.matchMedia('(max-width: 480px)').matches ? 22 : 34,
+        },
+        (_, i) => ({
+          h: 6 + Math.abs(Math.sin(i * 1.7 + attachment.id)) * 20,
+          i,
+        })
+      ),
     [attachment.id]
   );
   const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
@@ -339,6 +345,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   const [sendingVoice, setSendingVoice] = useState(false);
   const [typingUsers, setTypingUsers] = useState<string[]>([]);
   const [ctx, setCtx] = useState<{ x: number; y: number; id: number } | null>(null);
+  const [openBarId, setOpenBarId] = useState<number | null>(null);
   const [menuConfirm, setMenuConfirm] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
@@ -984,6 +991,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     setSelectionMode(false);
     setSelectedIds([]);
     setConfirmBulk(false);
+    setOpenBarId(null);
   };
 
   const toggleSelect = (id: number) => {
@@ -996,10 +1004,11 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     }
   };
 
-  const enterSelect = (id: number) => {
+  const enterSelect = (id: number, pinReactions = false) => {
     setSelectionMode(true);
     setSelectedIds([id]);
     setConfirmBulk(false);
+    setOpenBarId(pinReactions ? id : null);
     setCtx(null);
     setMenuConfirm(false);
   };
@@ -1133,9 +1142,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           clearLongPress();
           longPressTimerRef.current = window.setTimeout(() => {
             longPressFiredRef.current = true;
-            setSelectionMode(true);
-            setSelectedIds([m.id]);
-            setConfirmBulk(false);
+            enterSelect(m.id, true);
             try {
               navigator.vibrate?.(10);
             } catch {
@@ -1157,7 +1164,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           </span>
         ) : null}
         {m.id > 0 ? (
-          <span className="rbar" role="group" aria-label="React to message">
+          <span className={`rbar${openBarId === m.id ? ' open' : ''}`} role="group" aria-label="React to message">
             {REACT_EMOJIS.map((e) => {
               const mineOn = m.reactions.some((r) => r.username === meUsername && r.emoji === e);
               return (
@@ -1438,7 +1445,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
               <span className="on" style={{ background: '#c4452f', width: 10, height: 10 }} aria-hidden="true" />
               <span style={{ fontWeight: 600 }}>Recording</span>
               <span className="tm">{fmtDuration(recSeconds)}</span>
-              <span className="mu" style={{ marginLeft: 'auto' }}>
+              <span className="mu rechint" style={{ marginLeft: 'auto' }}>
                 Tap send when you’re done
               </span>
             </div>
