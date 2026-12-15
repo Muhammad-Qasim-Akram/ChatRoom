@@ -43,6 +43,11 @@ const EndIcon = (
     <path d="M3 15c5-5 13-5 18 0l-2 3-4-1v-3a10 10 0 00-6 0v3l-4 1z" />
   </svg>
 );
+const AnswerIcon = (
+  <svg className="ico" viewBox="0 0 24 24">
+    <path d="M5 4h4l2 5-2.5 1.5a12 12 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z" />
+  </svg>
+);
 
 interface ParticipantTileProps {
   participant: LKParticipant;
@@ -207,8 +212,14 @@ export function RingingGrid({ callerName, onAnswer, onDecline }: RingingGridProp
           <span className="nm">You</span>
         </button>
       </div>
+      <p className="ringnote">
+        <b>{callerName}</b> is calling…
+      </p>
       <div className="dock">
         <div className="ctls">
+          <button type="button" className="ctl answer" aria-label="Answer call" onClick={onAnswer}>
+            {AnswerIcon}
+          </button>
           <button type="button" className="ctl end" aria-label="Decline call" onClick={onDecline}>
             {EndIcon}
           </button>

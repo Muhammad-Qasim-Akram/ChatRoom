@@ -93,6 +93,7 @@ dialog input[type=text],dialog input[type=search]{width:100%;height:44px;border-
 .seg{display:flex;gap:8px}.seg label{flex:1;margin:0;font-weight:500}
 .seg input{position:absolute;opacity:0}.seg span{display:block;text-align:center;padding:10px;border-radius:14px;border:1px solid var(--ln);background:var(--card);cursor:pointer}
 .seg input:checked+span{background:var(--hd);color:var(--hdt);border-color:var(--hd)}
+[data-theme=dark] .seg input:checked+span{background:var(--me);color:var(--met);border-color:var(--me);font-weight:600}
 .seg input:focus-visible+span{outline:3px solid var(--acc)}
 .res button{display:flex;gap:10px;align-items:center;width:100%;padding:8px;border-radius:12px}.res button:hover{background:var(--hov)}
 
@@ -195,3 +196,46 @@ dialog input[type=text],dialog input[type=search]{width:100%;height:44px;border-
 [data-theme=dark] .seg input:checked+span{background:var(--me);color:var(--met);border-color:var(--me);font-weight:700}
 /* voice-note seek progress: bars behind the playhead take the accent colour */
 .vn .wv i.played{background:var(--acc);opacity:1}
+/* incoming call */
+.ringnote{text-align:center;padding:14px 16px 0;color:var(--mu);font-size:15px}
+.ringnote b{color:var(--tx)}
+.ctl.answer{background:#2e9e5b;color:#fff;width:58px;animation:ringpulse 1.2s ease-in-out infinite}
+@keyframes ringpulse{50%{transform:scale(1.08)}}
+/* mobile: bottom nav, fullscreen panes, discover deck */
+.mnav{display:none}
+.mstack{display:none}
+.mdeck{flex:1;position:relative;margin:6px 10px 0;min-height:0}
+.dcard{position:absolute;inset:0 0 4px;border-radius:28px;color:#fff;padding:18px;display:flex;flex-direction:column;justify-content:flex-end;overflow:hidden;cursor:grab;user-select:none;touch-action:pan-y;transition:transform .4s cubic-bezier(.2,.9,.3,1.1),opacity .3s}
+.dcard.drag{transition:none;cursor:grabbing}
+.dcard::before{content:"";position:absolute;inset:0;background:radial-gradient(circle at 70% 25%,hsl(var(--h),90%,78%),transparent 55%),linear-gradient(160deg,hsl(var(--h),70%,52%),hsl(calc(var(--h) + 40),45%,22%))}
+.dcard>*{position:relative}
+.dcard h1{font-size:32px;line-height:1.05;font-weight:800;letter-spacing:-.02em;max-width:9.5em;margin-bottom:12px;font-family:'Bricolage Grotesque',Figtree,sans-serif}
+.dcard .dtags{font-size:13px;opacity:.92;margin-bottom:14px}
+.dcard .dmeta{font-size:12.5px;color:#fff}
+.dcard .dmeta b{display:block;font-weight:600;font-size:13.5px}
+.dstack{display:flex;padding-left:9px;margin-bottom:14px}
+.dstack .av{margin-left:-9px;border:2px solid rgba(255,255,255,.85)}
+.dhint{position:absolute;top:22px;font:800 20px 'Bricolage Grotesque',Figtree,sans-serif;border:3px solid;border-radius:10px;padding:2px 10px;opacity:0}
+.dhint.j{left:18px;color:#bff5cc;transform:rotate(-8deg)}
+.dhint.s{right:18px;color:#ffd0c4;transform:rotate(8deg)}
+.dempty{position:absolute;inset:0;display:grid;place-content:center;text-align:center;gap:12px;color:var(--mu);padding:20px}
+.dempty button{background:var(--hd);color:var(--hdt);border-radius:22px;padding:11px 20px;font-weight:600}
+.macts{margin:10px;height:60px;border-radius:30px;background:var(--hd);display:flex;padding:6px;gap:4px;flex:none}
+.macts button{flex:1;border-radius:24px;color:var(--hdt);display:grid;place-items:center;transition:background .2s,transform .2s}
+.macts button:active{transform:scale(.92)}
+.macts .join{flex:1.6;background:var(--acc);color:var(--oa);font-weight:600;grid-auto-flow:column;gap:6px;align-items:center}
+.macts .join:hover{background:var(--accd)}
+.macts svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+@media(max-width:760px){
+ #right{inset:0;width:auto;border-radius:0;margin-left:0;z-index:12}
+ #left,#center,#right{padding-bottom:74px}
+ .comp{padding-bottom:calc(12px + env(safe-area-inset-bottom,0px))}
+ .mnav{display:flex;position:fixed;left:50%;transform:translateX(-50%);bottom:calc(12px + env(safe-area-inset-bottom,0px));gap:4px;background:var(--hd);color:var(--hdt);border-radius:30px;padding:6px;z-index:20;box-shadow:var(--sh)}
+ .mnav button{color:var(--hdt);opacity:.72;padding:10px 16px;border-radius:24px;font-weight:500}
+ .mnav button[aria-current=true]{background:var(--acc);color:var(--oa);opacity:1;font-weight:600}
+ .mstack{display:flex;padding-left:9px;flex:none}
+ .mstack .av{margin-left:-9px;border:2px solid var(--hd);background:#fff}
+ .toast{bottom:96px}
+ .msgs{padding-bottom:18px}
+ .up{width:min(290px,82vw)}
+}

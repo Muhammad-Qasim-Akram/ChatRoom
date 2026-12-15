@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { tokenStore } from '../auth/tokenStore';
+import { refreshAccessToken } from '../auth/session';
 import { getMessages, getRoom, markRead } from '../api/chat';
 import { compressImage, getDownloadUrl, getThumbnailUrl, uploadFile } from '../api/files';
 import { parseUtc } from '../utils/time';
@@ -350,6 +351,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
 
   const wsGenRef = useRef(0);
   const wsReconnectTimerRef = useRef<number | undefined>(undefined);
+  const wsPingRef = useRef<number | undefined>(undefined);
   const wsConnectPromiseRef = useRef<Promise<boolean> | null>(null);
   const wsResolveRef = useRef<((ok: boolean) => void) | null>(null);
   const startConnectionRef = useRef<() => Promise<boolean>>(async () => false);
@@ -376,7 +378,19 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     });
     wsConnectPromiseRef.current = promise;
     ws.onopen = () => {
-      if (gen === wsGenRef.current) wsResolveRef.current?.(true);
+      if (gen === wsGenRef.current) {
+        wsResolveRef.current?.(true);
+        window.clearInterval(wsPingRef.current);
+        wsPingRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(JSON.stringify({ type: 'ping' }));
+            } catch {
+              // ignore
+            }
+          }
+        }, 20000);
+      }
     };
 
     ws.onmessage = (event) => {
@@ -387,6 +401,10 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         return;
       }
       const type = typeof data.type === 'string' ? data.type : '';
+      if (type === 'auth_expiring') {
+        void refreshAccessToken(tokenStore.getAccess()).catch(() => undefined);
+        return;
+      }
       if (type === 'message') {
         const clientId = typeof data.client_message_id === 'string' ? data.client_message_id : undefined;
         if (clientId) delete sentAttachmentsRef.current[clientId];
@@ -465,6 +483,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       if (gen === wsGenRef.current) wsResolveRef.current?.(false);
     };
     ws.onclose = () => {
+      window.clearInterval(wsPingRef.current);
       if (wsRef.current === ws) wsRef.current = null;
       if (gen === wsGenRef.current) {
         wsResolveRef.current?.(false);
@@ -488,6 +507,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         new Promise<boolean>((r) => window.setTimeout(() => r(false), 2500)),
       ]);
       if (ok && wsRef.current?.readyState === WebSocket.OPEN) return true;
+      await new Promise((r) => window.setTimeout(r, 250));
     }
     return wsRef.current?.readyState === WebSocket.OPEN;
   }, [startConnection]);
@@ -497,6 +517,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     return () => {
       wsGenRef.current += 1;
       window.clearTimeout(wsReconnectTimerRef.current);
+      window.clearInterval(wsPingRef.current);
       wsResolveRef.current?.(false);
       const ws = wsRef.current;
       wsRef.current = null;
@@ -697,7 +718,15 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
 
   const deliver = async (text: string, attachments: PendingAtt[]): Promise<boolean> => {
     if (!text && attachments.length === 0) return false;
-    const connected = await ensureConnected();
+    let connected = await ensureConnected();
+    if (!connected) {
+      try {
+        await refreshAccessToken(tokenStore.getAccess());
+      } catch {
+        // fall through to the retry / toast below
+      }
+      connected = await ensureConnected();
+    }
     const ws = wsRef.current;
     if (!connected || !ws || ws.readyState !== WebSocket.OPEN) {
       onToast('Not connected yet. Wait a moment and try again.');
@@ -727,14 +756,22 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       },
     ]);
     sendTyping('stop');
-    ws.send(
-      JSON.stringify({
-        type: 'message',
-        message: text,
-        client_message_id: clientId,
-        attachments: attachments.map((a) => ({ upload_id: a.upload_id, name: a.name })),
-      })
-    );
+    try {
+      if (ws.readyState !== WebSocket.OPEN) throw new Error('socket not open');
+      ws.send(
+        JSON.stringify({
+          type: 'message',
+          message: text,
+          client_message_id: clientId,
+          attachments: attachments.map((a) => ({ upload_id: a.upload_id, name: a.name })),
+        })
+      );
+    } catch {
+      delete sentAttachmentsRef.current[clientId];
+      setMessages((prev) => prev.filter((m) => m.id !== tempId));
+      onToast('Not connected yet. Wait a moment and try again.');
+      return false;
+    }
     return true;
   };
 

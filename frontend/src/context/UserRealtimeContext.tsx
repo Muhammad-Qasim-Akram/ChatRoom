@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { useAuth } from './AuthContext';
+import { tokenStore } from '../auth/tokenStore';
+import { refreshAccessToken } from '../auth/session';
 import { assertNever } from '../types';
 import type { CallStatus, CallType, UserServerFrame } from '../types';
 
@@ -187,6 +189,7 @@ export function UserRealtimeProvider({ children }: { children: React.ReactNode }
     let disposed = false;
     let socket: WebSocket | null = null;
     let reconnectTimer: number | undefined;
+    let pingTimer: number | undefined;
 
     const connect = () => {
       if (disposed) return;
@@ -197,9 +200,25 @@ export function UserRealtimeProvider({ children }: { children: React.ReactNode }
       socket = current;
 
       current.onopen = () => {
-        if (!disposed) setConnected(true);
+        if (!disposed) {
+          setConnected(true);
+          window.clearInterval(pingTimer);
+          pingTimer = window.setInterval(() => {
+            if (current.readyState === WebSocket.OPEN) {
+              try {
+                current.send(JSON.stringify({ type: 'ping' }));
+              } catch {
+                // ignore
+              }
+            }
+          }, 20000);
+        }
       };
       current.onmessage = (event: MessageEvent<string>) => {
+        if (typeof event.data === 'string' && event.data.includes('auth_expiring')) {
+          void refreshAccessToken(tokenStore.getAccess()).catch(() => undefined);
+          return;
+        }
         try {
           const frame = decodeFrame(JSON.parse(event.data) as unknown);
           setFrames((framesCurrent) => appendFrame(framesCurrent, frame));
@@ -208,6 +227,7 @@ export function UserRealtimeProvider({ children }: { children: React.ReactNode }
         }
       };
       current.onclose = () => {
+        window.clearInterval(pingTimer);
         if (socket === current) socket = null;
         if (!disposed) {
           setConnected(false);
@@ -225,6 +245,7 @@ export function UserRealtimeProvider({ children }: { children: React.ReactNode }
     return () => {
       disposed = true;
       window.clearTimeout(reconnectTimer);
+      window.clearInterval(pingTimer);
       try {
         socket?.close();
       } catch {

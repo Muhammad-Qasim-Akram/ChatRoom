@@ -96,8 +96,18 @@ function usable(url: string | null | undefined): boolean {
   return !!url && /^(https?:|data:|blob:)/.test(url);
 }
 
-const avatarUrlCache = new Map<number, string>();
+const avatarUrlCache = new Map<number, { url: string; exp: number }>();
 const avatarInflight = new Map<number, Promise<string | null>>();
+
+function cachedAvatar(id: number): string | null {
+  const hit = avatarUrlCache.get(id);
+  if (!hit) return null;
+  if (hit.exp <= Date.now()) {
+    avatarUrlCache.delete(id);
+    return null;
+  }
+  return hit.url;
+}
 
 function avatarIdFromUrl(url: string | null | undefined): number | null {
   if (!url) return null;
@@ -115,7 +125,7 @@ function useResolvedAvatar(imageUrl: string | null | undefined): string | null {
   const direct =
     imageUrl && avatarId === null && usable(imageUrl) ? imageUrl : null;
   const [fetched, setFetched] = useState<string | null>(() =>
-    avatarId !== null ? avatarUrlCache.get(avatarId) ?? null : null
+    avatarId !== null ? cachedAvatar(avatarId) : null
   );
 
   useEffect(() => {
@@ -123,7 +133,7 @@ function useResolvedAvatar(imageUrl: string | null | undefined): string | null {
       setFetched(null);
       return;
     }
-    const cached = avatarUrlCache.get(avatarId);
+    const cached = cachedAvatar(avatarId);
     if (cached) {
       setFetched(cached);
       return;
@@ -132,11 +142,16 @@ function useResolvedAvatar(imageUrl: string | null | undefined): string | null {
     let pending = avatarInflight.get(avatarId);
     if (!pending) {
       pending = getAvatarUrl(avatarId)
-        .then((r) => r.url)
+        .then((r) => {
+          if (r.url) {
+            const ttl = Math.max(30, (r.expires_in ?? 300) - 30);
+            avatarUrlCache.set(avatarId, { url: r.url, exp: Date.now() + ttl * 1000 });
+          }
+          return r.url || null;
+        })
         .catch(() => null)
         .then((u) => {
           avatarInflight.delete(avatarId);
-          if (u) avatarUrlCache.set(avatarId, u);
           return u;
         });
       avatarInflight.set(avatarId, pending);
@@ -234,6 +249,16 @@ export default function ChatRoomApp() {
   const [rooms, setRooms] = useState<RoomListItemDto[]>([]);
   const [roomsCursor, setRoomsCursor] = useState<string | null>(null);
   const [discoverItems, setDiscoverItems] = useState<DiscoverRoomDto[]>([]);
+  const [discRefresh, setDiscRefresh] = useState(0);
+  const [isNarrow, setIsNarrow] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 760px)');
+    const onChange = () => setIsNarrow(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
   const [discoverCursor, setDiscoverCursor] = useState<string | null>(null);
   const [contacts, setContacts] = useState<ContactVM[]>([]);
   const [selectedSlug, setSelectedSlug] = useState<string | null>(() => {
@@ -550,7 +575,7 @@ export default function ChatRoomApp() {
       cancelled = true;
       window.clearTimeout(t);
     };
-  }, [tab, query]);
+  }, [tab, query, discRefresh]);
 
   useEffect(() => {
     if (callStatus !== 'live' && callStatus !== 'connecting') return;
@@ -787,6 +812,20 @@ export default function ChatRoomApp() {
       if (joined) openRoomBySlug(item.slug);
     } catch (err) {
       toast(parseApiError(err, 'Could not join this room.').message);
+    }
+  };
+
+  const handleSkipDiscover = async (item: DiscoverRoomDto) => {
+    const remaining = discoverItems.filter((d) => d.slug !== item.slug);
+    setDiscoverItems(remaining);
+    if (remaining.length === 0 && discoverCursor) {
+      try {
+        const res = await discoverRooms(query.trim(), discoverCursor, 30);
+        setDiscoverItems(res.data.items ?? []);
+        setDiscoverCursor(res.data.next_cursor ?? null);
+      } catch {
+        // ignore
+      }
     }
   };
 
@@ -1117,6 +1156,16 @@ export default function ChatRoomApp() {
           />
         </div>
 
+        {isNarrow && tab === 'disc' ? (
+          <DiscoverDeck
+            items={discoverItems}
+            onJoin={(item) => void handleJoinDiscover(item)}
+            onSkip={(item) => void handleSkipDiscover(item)}
+            onRefresh={() => setDiscRefresh((r) => r + 1)}
+            onToast={toast}
+            emptyHint={query.trim() ? 'No public rooms match that search.' : ''}
+          />
+        ) : (
         <div className="list" onScroll={(e) => void onListScroll(e)}>
           {tab === 'rooms' ? (
             filteredRooms.length === 0 ? (
@@ -1212,6 +1261,7 @@ export default function ChatRoomApp() {
             </p>
           ) : null}
         </div>
+        )}
 
         <div className="foot">
           <button
@@ -1253,6 +1303,11 @@ export default function ChatRoomApp() {
           <span id="rs">
             <span className="on" aria-hidden="true" />
             {isDirect ? 'Direct message' : selectedRoom?.type === 'private' || roomDetail?.type === 'private' ? 'Private room' : 'Public room'}
+          </span>
+          <span className="mstack" aria-hidden="true">
+            {members.slice(0, 5).map((m) => (
+              <Avatar key={m.username} name={m.display_name || m.username} imageUrl={m.avatar_url} />
+            ))}
           </span>
           <span id="rm" className="mu" style={{ color: 'inherit' }}>
             {selectedSlug ? `${memberCount} people` : ''}
@@ -1438,10 +1493,212 @@ export default function ChatRoomApp() {
         }}
       />
 
+      <nav className="mnav" aria-label="Screens">
+        <button
+          type="button"
+          aria-current={leftOpen && tab === 'rooms' ? true : undefined}
+          onClick={() => {
+            setTab('rooms');
+            setLeftOpen(true);
+            setRightOpen(false);
+          }}
+        >
+          Rooms
+        </button>
+        <button
+          type="button"
+          aria-current={leftOpen && tab === 'disc' ? true : undefined}
+          onClick={() => {
+            setTab('disc');
+            setLeftOpen(true);
+            setRightOpen(false);
+          }}
+        >
+          Discover
+        </button>
+        <button
+          type="button"
+          aria-current={!leftOpen && !rightOpen ? true : undefined}
+          onClick={() => {
+            setLeftOpen(false);
+            setRightOpen(false);
+          }}
+        >
+          Chat
+        </button>
+        <button
+          type="button"
+          aria-current={rightOpen ? true : undefined}
+          onClick={() => setRightOpen(true)}
+        >
+          Call
+        </button>
+      </nav>
+
       <div className={`toast${toastOn ? ' s' : ''}`} role="status">
         {toastText}
       </div>
     </div>
+  );
+}
+
+function DiscoverDeck({
+  items,
+  onJoin,
+  onSkip,
+  onRefresh,
+  onToast,
+  emptyHint,
+}: {
+  items: DiscoverRoomDto[];
+  onJoin: (item: DiscoverRoomDto) => void;
+  onSkip: (item: DiscoverRoomDto) => void;
+  onRefresh: () => void;
+  onToast: (text: string) => void;
+  emptyHint: string;
+}) {
+  const top = items[0] ?? null;
+  const [dx, setDx] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const [leaving, setLeaving] = useState<1 | -1 | null>(null);
+  const startXRef = useRef<number | null>(null);
+  const dxRef = useRef(0);
+
+  useEffect(() => {
+    setDx(0);
+    dxRef.current = 0;
+    setDragging(false);
+    setLeaving(null);
+    startXRef.current = null;
+  }, [top?.slug]);
+
+  const decide = (dir: 1 | -1) => {
+    if (!top || leaving !== null) return;
+    setLeaving(dir);
+    const item = top;
+    window.setTimeout(() => {
+      if (dir > 0) {
+        onJoin(item);
+      } else {
+        onToast('Skipped');
+        onSkip(item);
+      }
+      setLeaving(null);
+      setDx(0);
+      dxRef.current = 0;
+    }, 320);
+  };
+
+  if (!top) {
+    return (
+      <div className="mdeck">
+        <div className="dempty">
+          <h2 style={{ color: 'var(--tx)' }}>You have seen every room</h2>
+          <p>{emptyHint || 'New public rooms show up here as people create them.'}</p>
+          <button type="button" onClick={onRefresh}>
+            Review rooms again
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const joinOpacity = leaving === 1 ? 1 : Math.min(1, Math.max(0, dx / 90));
+  const skipOpacity = leaving === -1 ? 1 : Math.min(1, Math.max(0, -dx / 90));
+  const transform =
+    leaving !== null
+      ? `translateX(${leaving * 520}px) rotate(${leaving * 25}deg)`
+      : dx !== 0
+        ? `translateX(${dx}px) rotate(${dx / 18}deg)`
+        : undefined;
+
+  return (
+    <>
+      <div className="mdeck">
+        <div
+          className={`dcard${dragging ? ' drag' : ''}`}
+          style={
+            {
+              '--h': hueFor(top.name),
+              transform,
+              opacity: leaving !== null ? 0 : 1,
+            } as React.CSSProperties
+          }
+          onPointerDown={(e) => {
+            if (leaving !== null) return;
+            startXRef.current = e.clientX;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            setDragging(true);
+          }}
+          onPointerMove={(e) => {
+            if (startXRef.current === null) return;
+            const next = e.clientX - startXRef.current;
+            dxRef.current = next;
+            setDx(next);
+          }}
+          onPointerUp={() => {
+            const d = dxRef.current;
+            setDragging(false);
+            startXRef.current = null;
+            if (d > 90) decide(1);
+            else if (d < -90) decide(-1);
+            else {
+              setDx(0);
+              dxRef.current = 0;
+            }
+          }}
+          onPointerCancel={() => {
+            setDragging(false);
+            startXRef.current = null;
+            setDx(0);
+            dxRef.current = 0;
+          }}
+        >
+          <span className="dhint j" style={{ opacity: joinOpacity }}>
+            JOIN
+          </span>
+          <span className="dhint s" style={{ opacity: skipOpacity }}>
+            SKIP
+          </span>
+          <h1>{top.name}</h1>
+          {top.description ? <p className="dtags">{top.description}</p> : null}
+          {top.tags.length > 0 ? (
+            <p className="dtags">{top.tags.map((t) => `#${t}`).join('  ')}</p>
+          ) : null}
+          <div className="dstack" aria-hidden="true">
+            {(top.member_previews ?? []).slice(0, 5).map((mp) => (
+              <Avatar key={mp.username} name={mp.display_name || mp.username} imageUrl={mp.avatar_url} />
+            ))}
+          </div>
+          <p className="dmeta">
+            <b>{top.member_count} members</b>
+            Public room
+          </p>
+        </div>
+      </div>
+      <div className="macts">
+        <button type="button" aria-label="Skip room" onClick={() => decide(-1)}>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
+        <button type="button" className="join" onClick={() => decide(1)}>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M19 14c1.5-1.5 3-3.3 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.2 1.5 4 3 5.5l7 7z" />
+          </svg>
+          Join
+        </button>
+        <button
+          type="button"
+          aria-label="Save room"
+          onClick={() => onToast(`Saved ${top.name}`)}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21 7 14.2 2 9.3l6.9-1z" />
+          </svg>
+        </button>
+      </div>
+    </>
   );
 }
 
