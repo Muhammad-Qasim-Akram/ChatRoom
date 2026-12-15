@@ -1343,7 +1343,7 @@ export default function ChatRoomApp() {
       </section>
 
       <section id="center" className="pane" aria-label="Conversation">
-        <div className="hd">
+        <div className="hd mainhd">
           <button type="button" className="ib narrow l" aria-label="Open rooms" onClick={() => setLeftOpen(true)}>
             <Icon d="M4 6h16M4 12h16M4 18h16" />
           </button>
@@ -1359,7 +1359,14 @@ export default function ChatRoomApp() {
               }
             />
           ) : null}
-          <h2 id="rn">{selectedSlug ? selectedName : 'ChatRoom'}</h2>
+          <div className="htitle">
+            <h2 id="rn">{selectedSlug ? selectedName : 'ChatRoom'}</h2>
+            {selectedSlug ? (
+              <span className="htype">
+                {isDirect ? 'Direct message' : selectedRoom?.type === 'private' || roomDetail?.type === 'private' ? 'Private room' : 'Public room'}
+              </span>
+            ) : null}
+          </div>
           <button type="button" className="ib" aria-label="Audio call" disabled={!selectedSlug || inCall} onClick={() => void startCall('audio')}>
             <Icon d="M5 4h4l2 5-2.5 1.5a12 12 0 005 5L15 13l5 2v4a2 2 0 01-2 2A16 16 0 013 6a2 2 0 012-2z" />
           </button>
@@ -1372,10 +1379,6 @@ export default function ChatRoomApp() {
           </button>
         </div>
         <div className="sub">
-          <span id="rs">
-            <span className="on" aria-hidden="true" />
-            {isDirect ? 'Direct message' : selectedRoom?.type === 'private' || roomDetail?.type === 'private' ? 'Private room' : 'Public room'}
-          </span>
           <span className="mstack" aria-hidden="true">
             {members.slice(0, 5).map((m) => (
               <Avatar key={m.username} name={m.display_name || m.username} imageUrl={m.avatar_url} />

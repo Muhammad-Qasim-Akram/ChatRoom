@@ -30,6 +30,7 @@ export interface MessageDto {
   timestamp: string;
   message_type: 'text' | 'call_log';
   call_id: string | null;
+  seen?: boolean;
   reactions: MessageReactionDto[];
   attachments: AttachmentDto[];
 }

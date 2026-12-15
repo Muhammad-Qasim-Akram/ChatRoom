@@ -1,3 +1,4 @@
+using System.Globalization;
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
 using ChatRoom.Api.Dtos;
@@ -35,7 +36,7 @@ public sealed class MessageRequestsService : IMessageRequestsService
     public async Task<MessageRequestDto> CreateAsync(long fromUserId, string toUsername, string? firstMessage, CancellationToken ct)
     {
         var first = firstMessage?.Trim() ?? "";
-        if (first.Length > _options.FirstMessageMaxLength)
+        if (new StringInfo(first).LengthInTextElements > _options.FirstMessageMaxLength)
             throw new ValidationException(new Dictionary<string, string[]>
             {
                 ["first_message"] = new[] { $"ensure this field has no more than {_options.FirstMessageMaxLength} characters" },

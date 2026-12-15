@@ -1,3 +1,4 @@
+using System.Globalization;
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
 using ChatRoom.Api.Dtos;
@@ -113,10 +114,10 @@ public sealed class BlocksService : IBlocksService
             {
                 ["reason"] = new[] { "reason must be one of: spam, harassment, impersonation, other" },
             });
-        if (request.Details is { Length: > 500 })
+        if (request.Details is { } details && new StringInfo(details).LengthInTextElements > _reportsOptions.DetailsMaxLength)
             throw new ValidationException(new Dictionary<string, string[]>
             {
-                ["details"] = new[] { "ensure this field has no more than 500 characters" },
+                ["details"] = new[] { $"ensure this field has no more than {_reportsOptions.DetailsMaxLength} characters" },
             });
 
         var target = await FindByUsernameAsync(request.Username, ct)

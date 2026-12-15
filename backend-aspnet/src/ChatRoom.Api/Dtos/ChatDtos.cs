@@ -39,6 +39,7 @@ public class MessageDto
     public DateTime Timestamp { get; set; }
     public string MessageType { get; set; } = "text";
     public Guid? CallId { get; set; }
+    public bool Seen { get; set; }              // "seen": viewer sent it and another member has read up to it
     public List<MessageReactionDto> Reactions { get; set; } = new();
     public List<AttachmentDto> Attachments { get; set; } = new();
 }

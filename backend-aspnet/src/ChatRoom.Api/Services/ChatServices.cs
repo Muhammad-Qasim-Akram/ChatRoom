@@ -501,7 +501,7 @@ public class RoomsService : IRoomsService
         var recent = await MessageQueries.ProjectAsync(
             _db,
             _db.Messages.AsNoTracking().Where(m => m.RoomId == room.Id),
-            take: 50, beforeId: null, ct);
+            take: 50, beforeId: null, ct, viewerId: userId);
 
         var dto = await GetDtoByIdAsync(userId, room.Id, ct);
         
@@ -1518,7 +1518,7 @@ public class MessagesService : IMessagesService
         }
 
         var query = _db.Messages.AsNoTracking().Where(m => m.RoomId == room.Id);
-        return await MessageQueries.ProjectAsync(_db, query, take: 30, beforeId, ct);
+        return await MessageQueries.ProjectAsync(_db, query, take: 30, beforeId, ct, viewerId: userId);
     }
 
     public async Task<(List<MessageDto> Items, bool HasMore)> ListAfterAsync(long userId, string slug, long afterId, int limit, CancellationToken ct)
@@ -1543,7 +1543,7 @@ public class MessagesService : IMessagesService
         if (pageIds.Count == 0) return (new List<MessageDto>(), false);
 
         var query = _db.Messages.AsNoTracking().Where(m => pageIds.Contains(m.Id));
-        var items = await MessageQueries.ProjectAsync(_db, query, take: take, beforeId: null, ct);
+        var items = await MessageQueries.ProjectAsync(_db, query, take: take, beforeId: null, ct, viewerId: userId);
         return (items, hasMore);
     }
 
@@ -2293,7 +2293,7 @@ public class SettingsService : ISettingsService
 internal static class MessageQueries
 {
     public static async Task<List<MessageDto>> ProjectAsync(
-        AppDbContext db, IQueryable<Message> query, int take, long? beforeId, CancellationToken ct)
+        AppDbContext db, IQueryable<Message> query, int take, long? beforeId, CancellationToken ct, long viewerId = 0)
     {
         var q = query.AsNoTracking();
         if (beforeId is not null)
@@ -2372,6 +2372,38 @@ internal static class MessageQueries
         foreach (var message in list)
             if (attachmentsByMessage.TryGetValue(message.Id, out var attachments))
                 message.Attachments = attachments;
+
+        // Seen state for the viewer's own messages: at least one other member
+        // with read receipts enabled has read up to this message. Mirrors the
+        // live "messages_read" frame filtering in MarkReadAsync (a viewer who
+        // opted out of receipts never sees seen state).
+        if (viewerId > 0)
+        {
+            var viewerReceipts = await db.UserSettings.AsNoTracking()
+                .Where(s => s.UserId == viewerId)
+                .Select(s => (bool?)s.ReadReceipts)
+                .FirstOrDefaultAsync(ct) ?? true;
+            if (viewerReceipts)
+            {
+                var roomId = list[0].Room;
+                var pointers = await db.RoomMembers.AsNoTracking()
+                    .Where(m => m.RoomId == roomId && m.UserId != viewerId)
+                    .Select(m => new { m.UserId, m.LastReadMessageId })
+                    .ToListAsync(ct);
+                var optedOut = await db.UserSettings.AsNoTracking()
+                    .Where(s => pointers.Select(p => p.UserId).Contains(s.UserId) && !s.ReadReceipts)
+                    .Select(s => s.UserId)
+                    .ToListAsync(ct);
+                var optedOutSet = optedOut.ToHashSet();
+                var threshold = pointers
+                    .Where(p => !optedOutSet.Contains(p.UserId))
+                    .Select(p => p.LastReadMessageId ?? 0)
+                    .DefaultIfEmpty(0)
+                    .Max();
+                foreach (var message in list)
+                    message.Seen = message.Sender == viewerId && message.Id <= threshold;
+            }
+        }
 
         return list;
     }

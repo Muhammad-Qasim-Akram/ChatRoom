@@ -127,9 +127,10 @@ public class RealtimeService : IRealtimeService
                 return await BuildDedupedFrameAsync(existing, user.Username, clientMessageId, ct);
         }
 
-        // Phase 1 item 6: length cap (Messages:MaxLength, default 4000). The socket
+        // Phase 1 item 6: length cap (Messages:MaxLength, default 4000), counted in
+        // text elements (graphemes) so emoji never count double. The socket
         // stays open; only this send is rejected with a message_error frame.
-        if (content.Length > _messagesOptions.MaxLength)
+        if (new StringInfo(content).LengthInTextElements > _messagesOptions.MaxLength)
             return SerializeMessageError("too_long", clientMessageId);
 
         if (attachments.Count > _maxFilesPerMessage)

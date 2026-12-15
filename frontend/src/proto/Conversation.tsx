@@ -5,6 +5,7 @@ import { refreshAccessToken } from '../auth/session';
 import { deleteMessage, getMessages, getRoom, markRead } from '../api/chat';
 import { compressImage, compressVideo, fetchDownloadBlob, getDownloadUrl, getThumbnailUrl, saveBlobAs, saveBlobWithPicker, uploadFile } from '../api/files';
 import { parseUtc } from '../utils/time';
+import { emojiOnlyGraphemes, splitEmojiRuns } from '../utils/emoji';
 import type { AttachmentDto, MessageDto } from '../types';
 import { Avatar } from './Avatar';
 
@@ -20,6 +21,7 @@ interface VM {
   content: string;
   timestamp: string;
   pending?: boolean;
+  seen?: boolean;
   reactions: { emoji: string; username: string }[];
   attachments: VMAttachment[];
 }
@@ -137,6 +139,39 @@ function fmtTime(ts: string): string {
   return d ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
 }
 
+function dayKeyOf(ts: string): string {
+  const d = parseUtc(ts);
+  if (!d) return '';
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+
+function dayLabelOf(ts: string): string {
+  const d = parseUtc(ts);
+  if (!d) return '';
+  const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
+  const today = startOf(new Date()).getTime();
+  const day = startOf(d).getTime();
+  if (day === today) return 'Today';
+  if (day === today - 86400000) return 'Yesterday';
+  return d.toLocaleDateString([], {
+    month: 'short',
+    day: 'numeric',
+    year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
+  });
+}
+
+function renderContent(text: string) {
+  return splitEmojiRuns(text).map((run, i) =>
+    run.emoji ? (
+      <span key={i} className="em">
+        {run.text}
+      </span>
+    ) : (
+      <React.Fragment key={i}>{run.text}</React.Fragment>
+    )
+  );
+}
+
 const REACT_EMOJIS = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
 
 function fmtDuration(sec: number): string {
@@ -153,6 +188,7 @@ function toVM(m: MessageDto): VM {
     sender_avatar_url: m.sender_avatar_url ?? '',
     content: m.content ?? '',
     timestamp: m.timestamp,
+    seen: !!m.seen,
     reactions: (m.reactions ?? []).map((r) => ({ emoji: r.emoji, username: r.username })),
     attachments: (m.attachments ?? []).map((a) => ({ ...a })),
   };
@@ -195,14 +231,21 @@ const VOICE_CALM =
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 let activeVoice: { pause: () => void } | null = null;
 
-function VoiceNote({ attachment, autoDownload = true }: { attachment: VMAttachment; autoDownload?: boolean }) {
+function VoiceNote({ attachment, autoDownload = true, clockLabel, seenWord }: { attachment: VMAttachment; autoDownload?: boolean; clockLabel?: string; seenWord?: boolean }) {
   const noun = attachment.kind === 'voice' ? 'voice message' : 'audio file';
   const peaks = React.useMemo<number[]>(() => {
     const wave = (attachment.meta?.waveform ?? []).filter((v) => Number.isFinite(v));
-    if (wave.length >= 8) return wave.map((v) => Math.max(0, Math.min(255, Math.round(v))));
-    const n =
-      typeof window !== 'undefined' && window.matchMedia('(max-width: 480px)').matches ? 42 : 54;
-    return Array.from({ length: n }, (_, i) => {
+    const bars = 40;
+    if (wave.length >= 8) {
+      return Array.from({ length: bars }, (_, i) => {
+        const s = Math.floor((i * wave.length) / bars);
+        const e = Math.max(s + 1, Math.floor(((i + 1) * wave.length) / bars));
+        let sum = 0;
+        for (let j = s; j < e; j += 1) sum += wave[j];
+        return Math.max(0, Math.min(255, Math.round(sum / (e - s))));
+      });
+    }
+    return Array.from({ length: bars }, (_, i) => {
       const v =
         (0.3 + 0.7 * Math.abs(Math.sin(i * 1.7 + attachment.id * 0.37))) *
         (0.55 + 0.45 * Math.sin(i * 0.31 + attachment.id));
@@ -520,7 +563,7 @@ function VoiceNote({ attachment, autoDownload = true }: { attachment: VMAttachme
 
   const rootLabel =
     failed ? 'Download failed. Retry' : playing ? `Pause ${noun}` : `Play ${noun}, ${fmtDuration(duration)}`;
-  const timeLabel = fmtDuration(playing || scrub || pos > 0 ? pos * duration : duration);
+  const timeLabel = fmtDuration((1 - pos) * duration);
   const barCount = peaks.length;
 
   return (
@@ -605,6 +648,8 @@ function VoiceNote({ attachment, autoDownload = true }: { attachment: VMAttachme
         </div>
         <div className="vrow">
           <span className="tm">{timeLabel}</span>
+          {seenWord ? <span className="seenword">Seen</span> : null}
+          {clockLabel ? <span className="vntime">{clockLabel}</span> : null}
           <button
             type="button"
             className="sp"
@@ -852,6 +897,10 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [confirmBulk, setConfirmBulk] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const emojiHostRef = useRef<HTMLDivElement | null>(null);
+  const pickerLoadedRef = useRef(false);
+  const insertEmojiRef = useRef<(emoji: string) => void>(() => undefined);
   const longPressTimerRef = useRef<number | undefined>(undefined);
   const longPressFiredRef = useRef(false);
 
@@ -899,6 +948,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     setLoading(true);
     setMessages([]);
     setUploads([]);
+    setPickerOpen(false);
     previewUrlRef.current.forEach((url) => URL.revokeObjectURL(url));
     previewUrlRef.current.clear();
     choiceFilesRef.current.clear();
@@ -987,6 +1037,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           sender_avatar_url: typeof data.avatar_url === 'string' ? data.avatar_url : '',
           content: typeof data.message === 'string' ? data.message : '',
           timestamp: typeof data.timestamp === 'string' ? data.timestamp : new Date().toISOString(),
+          seen: false,
           reactions: [],
           attachments: Array.isArray(data.attachments) ? (data.attachments as VMAttachment[]) : [],
         };
@@ -1027,6 +1078,15 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         } else if (data.state === 'stop') {
           setTypingUsers((prev) => prev.filter((u) => u !== username));
         }
+      } else if (type === 'messages_read') {
+        const reader = typeof data.username === 'string' ? data.username : '';
+        const upTo = typeof data.up_to_message_id === 'number' ? data.up_to_message_id : 0;
+        if (!reader || reader === meUsername || upTo <= 0) return;
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.sender_username === meUsername && m.id > 0 && m.id <= upTo && !m.seen ? { ...m, seen: true } : m
+          )
+        );
       } else if (type === 'message_deleted') {
         const messageId = typeof data.message_id === 'number' ? data.message_id : 0;
         setMessages((prev) => prev.filter((m) => m.id !== messageId));
@@ -1171,6 +1231,84 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   useEffect(() => {
     if (input === '') growTextarea(taRef.current);
   }, [input]);
+
+  const insertEmoji = (emoji: string) => {
+    const ta = taRef.current;
+    if (!ta) {
+      handleInput(input + emoji);
+      return;
+    }
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? start;
+    const next = `${ta.value.slice(0, start)}${emoji}${ta.value.slice(end)}`;
+    handleInput(next);
+    growTextarea(ta);
+    const caret = start + emoji.length;
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        ta.focus();
+        try {
+          ta.setSelectionRange(caret, caret);
+        } catch {
+          // Textarea may be unmounted while recording; ignore.
+        }
+      })
+    );
+  };
+  insertEmojiRef.current = insertEmoji;
+
+  useEffect(() => {
+    if (recording) setPickerOpen(false);
+  }, [recording]);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    let cancelled = false;
+    let el: HTMLElement | null = null;
+    const onEmoji = (e: Event) => {
+      const unicode = (e as CustomEvent<{ unicode?: string }>).detail?.unicode;
+      if (unicode) insertEmojiRef.current(unicode);
+    };
+    const mount = async () => {
+      if (!pickerLoadedRef.current) {
+        await import('emoji-picker-element');
+        pickerLoadedRef.current = true;
+      }
+      if (cancelled || !emojiHostRef.current) return;
+      el = document.createElement('emoji-picker');
+      el.setAttribute('data-source', '/emoji-data.json');
+      el.setAttribute('locale', 'en');
+      el.addEventListener('emoji-click', onEmoji);
+      emojiHostRef.current.replaceChildren(el);
+    };
+    void mount().catch(() => undefined);
+    return () => {
+      cancelled = true;
+      el?.removeEventListener('emoji-click', onEmoji);
+      el?.remove();
+      el = null;
+    };
+  }, [pickerOpen]);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t?.closest('.emojipop') || t?.closest('[data-emoji-btn]')) return;
+      setPickerOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setPickerOpen(false);
+      taRef.current?.focus();
+    };
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [pickerOpen]);
 
   const releasePreview = (key: number) => {
     const url = previewUrlRef.current.get(key);
@@ -1775,7 +1913,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     }
   };
 
-  const renderMessage = (m: VM) => {
+  const renderMessage = (m: VM, opts: { groupStart: boolean }) => {
     const mine = m.sender_username === meUsername;
     const voiceAtts = m.attachments.filter(
       (a) => a.kind === 'voice' || (a.mime ?? '').startsWith('audio/')
@@ -1784,7 +1922,15 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       (a) => a.kind !== 'voice' && !(a.mime ?? '').startsWith('audio/')
     );
     const time = fmtTime(m.timestamp);
-    const label = mine ? (m.pending ? 'Sending…' : `Sent · ${time}`) : `${m.sender_username} · ${time}`;
+    const emojiOnly =
+      m.content && otherAtts.length === 0 && voiceAtts.length === 0
+        ? emojiOnlyGraphemes(m.content)
+        : null;
+    const hasVoice = voiceAtts.length > 0;
+    const simpleText = !!m.content && otherAtts.length === 0 && !hasVoice;
+    const bubbleClock = !simpleText && !hasVoice;
+    const isSeenBoundary = mine && !m.pending && !!m.seen && lastSeenId > 0 && m.id === lastSeenId;
+    const bubbleTime = m.pending ? 'Sending…' : time;
     const groups: { emoji: string; users: string[] }[] = [];
     for (const r of m.reactions) {
       const g = groups.find((x) => x.emoji === r.emoji);
@@ -1798,15 +1944,15 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     return (
       <div
         key={`${m.id}-${m.clientId ?? ''}`}
-        className={`m${mine ? ' me' : ''}${selectedIds.includes(m.id) ? ' sel' : ''}`}
+        className={`m${mine ? ' me' : ''}${opts.groupStart ? ' gs' : ''}${selectedIds.includes(m.id) ? ' sel' : ''}`}
         onContextMenu={(e) => {
           if (m.id <= 0) return;
           e.preventDefault();
           if (selectionMode) return;
           setMenuConfirm(false);
           setCtx({
-            x: Math.min(e.clientX, window.innerWidth - 256),
-            y: Math.min(e.clientY, window.innerHeight - 218),
+            x: Math.max(8, Math.min(e.clientX, window.innerWidth - 256)),
+            y: Math.max(8, Math.min(e.clientY, window.innerHeight - 264)),
             id: m.id,
           });
         }}
@@ -1856,7 +2002,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                   aria-pressed={mineOn}
                   onClick={() => toggleReaction(m, e)}
                 >
-                  {e}
+                  <span className="em" aria-hidden="true">{e}</span>
                 </button>
               );
             })}
@@ -1865,7 +2011,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         {m.content ? (
           <>
             <div
-              className="b"
+              className={emojiOnly ? 'b emoji-only' : 'b'}
               onClick={() => {
                 if (longPressFiredRef.current) {
                   longPressFiredRef.current = false;
@@ -1874,48 +2020,69 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                 toggleReaction(m);
               }}
             >
-              {m.content}
-              <span className="attlist">
-                {otherAtts.map((a) => (
-                  <FileAttachment key={a.id} attachment={a} autoDownload={autoDownloadMedia} />
-                ))}
+              <span className="bbody">
+                {emojiOnly
+                  ? emojiOnly.map((g, i) => (
+                      <span key={i} className="em">
+                        {g}
+                      </span>
+                    ))
+                  : renderContent(m.content)}
+                <span className="attlist">
+                  {otherAtts.map((a) => (
+                    <FileAttachment key={a.id} attachment={a} autoDownload={autoDownloadMedia} />
+                  ))}
+                </span>
               </span>
+              {bubbleClock ? <span className="btime">{isSeenBoundary ? <span className="seenword">Seen · </span> : null}{bubbleTime}</span> : null}
             </div>
           </>
         ) : otherAtts.length > 0 ? (
           <div className="b">
-            {otherAtts.map((a) => (
-              <FileAttachment key={a.id} attachment={a} autoDownload={autoDownloadMedia} />
-            ))}
+            <span className="bbody">
+              {otherAtts.map((a) => (
+                <FileAttachment key={a.id} attachment={a} autoDownload={autoDownloadMedia} />
+              ))}
+            </span>
+            {bubbleClock ? <span className="btime">{isSeenBoundary ? <span className="seenword">Seen · </span> : null}{bubbleTime}</span> : null}
           </div>
         ) : null}
         {voiceAtts.map((a) => (
           <React.Fragment key={a.id}>
-            <VoiceNote key={a.id} attachment={a} autoDownload={autoDownloadMedia} />
+            <VoiceNote key={a.id} attachment={a} autoDownload={autoDownloadMedia} clockLabel={bubbleTime} seenWord={isSeenBoundary} />
           </React.Fragment>
         ))}
         {groups.length > 0 ? (
           <span className="rxs">
-            {groups.map((g) => (
-              <span
-                key={g.emoji}
-                className="rx"
-                tabIndex={0}
-                aria-label={`${g.emoji} from ${g.users.join(', ')}`}
-              >
-                {g.emoji}
-                {g.users.length > 1 ? ` ${g.users.length}` : ''}
-                <span className="rxtip" role="tooltip">
-                  {g.emoji} {g.users.join(', ')}
-                </span>
-              </span>
-            ))}
+            {groups.slice(0, 5).map((g) => {
+              const mineOn = g.users.includes(meUsername);
+              return (
+                <button
+                  key={g.emoji}
+                  type="button"
+                  className={`rx${mineOn ? ' mine' : ''}`}
+                  aria-pressed={mineOn}
+                  aria-label={`${g.emoji} from ${g.users.join(', ')}${mineOn ? ', your reaction' : ''}. Activate to ${mineOn ? 'remove' : 'add'} your reaction.`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleReaction(m, g.emoji);
+                  }}
+                >
+                  <span className="em" aria-hidden="true">{g.emoji}</span>
+                  {g.users.length > 1 ? ` ${g.users.length}` : ''}
+                  <span className="rxtip" role="tooltip">
+                    {g.emoji} {g.users.join(', ')}
+                  </span>
+                </button>
+              );
+            })}
           </span>
         ) : null}
-        <div className="t">
-          {mine ? (
-            label
-          ) : (
+        {simpleText && (mine || !opts.groupStart) ? (
+          <div className="ttime">{isSeenBoundary ? <span className="seenword">Seen · </span> : null}{bubbleTime}</div>
+        ) : null}
+        {opts.groupStart && !mine ? (
+          <div className="t">
             <span className="trow">
               <Avatar
                 name={m.sender_username}
@@ -1931,15 +2098,19 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
               >
                 {m.sender_username}
               </button>
-              {` · ${time}`}
+              {simpleText ? <span className="tt-inline">{bubbleTime}</span> : null}
             </span>
-          )}
-        </div>
+          </div>
+        ) : null}
       </div>
     );
   };
 
   const typingLabel = typingUsers[0];
+  const lastSeenId = messages.reduce(
+    (acc, m) => (m.sender_username === meUsername && m.seen && m.id > acc ? m.id : acc),
+    0
+  );
   const canSend = input.trim().length > 0 || pending.length > 0;
   const ownSelectedCount = messages.filter(
     (m) => selectedIds.includes(m.id) && m.sender_username === meUsername
@@ -2036,9 +2207,23 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           </div>
         ) : (
           <>
-            {messages.map(renderMessage)}
+            {messages.map((m, i) => {
+              const prev = messages[i - 1];
+              const showDay = !prev || dayKeyOf(prev.timestamp) !== dayKeyOf(m.timestamp);
+              const groupStart = showDay || !prev || prev.sender_username !== m.sender_username;
+              return (
+                <React.Fragment key={`row-${m.id}-${m.clientId ?? ''}`}>
+                  {showDay ? (
+                    <div className="daysep">
+                      <span>{dayLabelOf(m.timestamp)}</span>
+                    </div>
+                  ) : null}
+                  {renderMessage(m, { groupStart })}
+                </React.Fragment>
+              );
+            })}
             {typingLabel ? (
-              <div className="m">
+              <div className="m gs">
                 <div className="b typing" aria-label={`${typingLabel} is typing`}>
                   <i />
                   <i />
@@ -2205,6 +2390,28 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           </>
         ) : (
           <div className="comprow">
+            <div className="emojibtn-wrap">
+              <button
+                type="button"
+                className="ib"
+                data-emoji-btn
+                aria-label="Insert emoji"
+                aria-haspopup="true"
+                aria-expanded={pickerOpen}
+                onClick={() => setPickerOpen((v) => !v)}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M8.2 14.2c.8 1.4 2.1 2.3 3.8 2.3s3-0.9 3.8-2.3" />
+                  <path d="M9 9.4h.01M15 9.4h.01" />
+                </svg>
+              </button>
+              {pickerOpen ? (
+                <div className="emojipop" onPointerDown={(e) => e.stopPropagation()}>
+                  <div ref={emojiHostRef} aria-label="Emoji picker" />
+                </div>
+              ) : null}
+            </div>
             <textarea
               id="inp"
               ref={taRef}
@@ -2292,7 +2499,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                         setCtx(null);
                       }}
                     >
-                      {e}
+                      <span className="em" aria-hidden="true">{e}</span>
                     </button>
                   );
                 })}
