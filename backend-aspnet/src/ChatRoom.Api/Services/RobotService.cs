@@ -99,8 +99,8 @@ if (root.TryGetProperty("choices", out var choices) && choices.ValueKind == Json
         var bio = string.IsNullOrWhiteSpace(user.Profile?.Bio) ? "(no bio set)" : user.Profile.Bio;
 
         var sb = new StringBuilder();
-        sb.Append("You are Robot, the assistant for ChatRoom, a real-time messaging app. ");
-        sb.Append("You live in each user's personal direct room and answer questions about the app and about the user's own account. ");
+        sb.Append("You are Robot, the assistant that lives in ChatRoom, a real-time messaging app. ");
+        sb.Append("You live in each user's personal direct room and answer questions about the app and about the user's own account and most importantly any other things as well. ");
         sb.Append("Keep answers concise, friendly, and helpful. Do not claim to be human. ");
         sb.Append("If asked about features you don't know, say so honestly.\n\n");
         sb.Append("=== THE USER ===\n");
