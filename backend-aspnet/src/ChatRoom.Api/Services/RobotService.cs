@@ -36,15 +36,17 @@ public class RobotService : IRobotService
         if (user is null) return null;
 
         // Contacts: users the viewer shares a direct room with.
+        var userRoomIds = await _db.RoomMembers.AsNoTracking()
+            .Where(rm => rm.UserId == userId && rm.Room.RoomType == RoomTypes.Direct)
+            .Select(rm => rm.RoomId)
+            .ToListAsync(ct);
         var contacts = await _db.RoomMembers.AsNoTracking()
-            .Where(rm => rm.Room.RoomType == RoomTypes.Direct
-                && rm.Room.RoomMembers.Any(m => m.UserId == userId)
-                && rm.UserId != userId)
+            .Where(rm => userRoomIds.Contains(rm.RoomId) && rm.UserId != userId)
             .Select(rm => new RobotContact(
                 rm.User.Username,
                 rm.User.DisplayName,
                 rm.User.Email))
-            .DistinctBy(c => c.Username)
+            .Distinct()
             .Take(50)
             .ToListAsync(ct);
 
@@ -78,14 +80,13 @@ public class RobotService : IRobotService
         var body = await res.Content.ReadAsStringAsync(ct);
         using var doc = JsonDocument.Parse(body);
         var root = doc.RootElement;
-        if (root.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array
+if (root.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array
             && choices.GetArrayLength() > 0
             && choices[0].TryGetProperty("message", out var msg)
             && msg.TryGetProperty("content", out var content))
         {
             return content.GetString()?.Trim();
         }
-
         _logger.LogWarning("Groq API returned unexpected payload for user {UserId}", userId);
         return null;
     }
