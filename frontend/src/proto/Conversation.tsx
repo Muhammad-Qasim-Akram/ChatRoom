@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { tokenStore } from '../auth/tokenStore';
 import { refreshAccessToken } from '../auth/session';
-import { deleteMessage, getMessages, getRoom, markRead } from '../api/chat';
+import { deleteMessage, getMessages, getRoom, markRead, speakMessage } from '../api/chat';
 import { compressImage, compressVideo, fetchDownloadBlob, getDownloadUrl, getThumbnailUrl, saveBlobAs, saveBlobWithPicker, uploadFile } from '../api/files';
 import { parseUtc } from '../utils/time';
 import { emojiOnlyGraphemes, splitEmojiRuns } from '../utils/emoji';
@@ -1090,6 +1090,18 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       } else if (type === 'message_deleted') {
         const messageId = typeof data.message_id === 'number' ? data.message_id : 0;
         setMessages((prev) => prev.filter((m) => m.id !== messageId));
+      } else if (type === 'voice_ready') {
+        const messageId = typeof data.message_id === 'number' ? data.message_id : 0;
+        const attachment = data.attachment as VMAttachment | undefined;
+        if (messageId > 0 && attachment) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === messageId && !m.attachments.some((a) => a.id === attachment.id)
+                ? { ...m, attachments: [...m.attachments, attachment] }
+                : m
+            )
+          );
+        }
       } else if (type === 'attachment_removed') {
         const attachmentId = typeof data.attachment_id === 'number' ? data.attachment_id : 0;
         setMessages((prev) =>
@@ -2086,6 +2098,26 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
               );
             })}
           </span>
+        ) : null}
+        {!mine && m.sender_username === 'robot' && !hasVoice ? (
+          <button
+            type="button"
+            className="speakbtn"
+            aria-label="Generate voice note for this message"
+            onClick={async () => {
+              try {
+                await speakMessage(m.id);
+                onToast('Generating voice note…');
+              } catch {
+                onToast('Could not generate voice note.');
+              }
+            }}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" width="16" height="16">
+              <path d="M15.5 5c-1.2 0-2.3.5-3 1.3V3c0-.6-.5-1-1-1s-1 .5-1 1v3.3c-.7-.8-1.8-1.3-3-1.3C7 5 5 7 5 9.5S7 14 9.5 14c1.6 0 2.7-.8 3.3-2h1.7c.2 1.2.8 2.2 1.7 3v4.5l4.5-2.7V9.5c0-2.5-2-4.5-4.5-4.5zM13 9.5c0-.8.7-1.5 1.5-1.5S16 8.7 16 9.5v2.5c0 .8-.7 1.5-1.5 1.5S13 12.8 13 12v-2.5z" />
+            </svg>
+            <span className="spk">Speak</span>
+          </button>
         ) : null}
         {simpleText && (mine || !opts.groupStart) ? (
           <div className="ttime">{isSeenBoundary ? <span className="seenword">Seen · </span> : null}{bubbleTime}</div>

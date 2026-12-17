@@ -24,4 +24,14 @@ public class MessagesController : ControllerBase
         var (status, body) = await _messages.DeleteAsync(UserId(User), id, forEveryone, ct);
         return StatusCode(status, body);
     }
+
+    // POST /api/chat/messages/{id}/speak
+    // Generates a voice note (TTS) for a robot message and attaches it.
+    // Returns { attachment } on success.
+    [HttpPost("{id:long}/speak")]
+    public async Task<IActionResult> Speak(long id, CancellationToken ct)
+    {
+        var (status, body) = await _messages.SpeakAsync(UserId(User), id, ct);
+        return StatusCode(status, body);
+    }
 }

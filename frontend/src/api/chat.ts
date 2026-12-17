@@ -1,5 +1,6 @@
 import api from './api';
 import type {
+  AttachmentDto,
   BlockDto,
   CreateMessageRequestRequest,
   DiscoverResponseDto,
@@ -80,6 +81,9 @@ export const getMessagesAfter = (slug: string, afterId: number) =>
 
 export const deleteMessage = (id: number, forEveryone = false) =>
   api.delete(`/chat/messages/${id}`, { params: { forEveryone } });
+
+export const speakMessage = (id: number) =>
+  api.post<{ attachment: AttachmentDto }>(`/chat/messages/${id}/speak`);
 
 export const reactToMessage = (id: number, emoji: string) =>
   api.post(`/chat/messages/${id}/react`, { emoji });

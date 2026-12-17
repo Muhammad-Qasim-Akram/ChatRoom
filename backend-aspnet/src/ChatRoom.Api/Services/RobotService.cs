@@ -113,7 +113,8 @@ if (root.TryGetProperty("choices", out var choices) && choices.ValueKind == Json
         using var res = await _http.CreateClient().SendAsync(req, ct);
         if (!res.IsSuccessStatusCode)
         {
-            _logger.LogWarning("Groq TTS returned {StatusCode}", res.StatusCode);
+            var errBody = await res.Content.ReadAsStringAsync(ct);
+            _logger.LogWarning("Groq TTS returned {StatusCode}: {Body}", res.StatusCode, errBody);
             return null;
         }
         return await res.Content.ReadAsByteArrayAsync(ct);

@@ -3,6 +3,7 @@ using ChatRoom.Api.Data.Entities;
 using ChatRoom.Api.Dtos;
 using ChatRoom.Api.Files;
 using ChatRoom.Api.Realtime;
+using ChatRoom.Api.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -1643,6 +1644,7 @@ public interface IMessagesService
     // Phase 2: forward history pagination (?after_id=&limit=), ascending.
     Task<(List<MessageDto> Items, bool HasMore)> ListAfterAsync(long userId, string slug, long afterId, int limit, CancellationToken ct);
     Task<(int Status, object Body)> DeleteAsync(long userId, long messageId, bool forEveryone = false, CancellationToken ct = default);
+    Task<(int Status, object Body)> SpeakAsync(long userId, long messageId, CancellationToken ct);
 }
 
 public class MessagesService : IMessagesService
@@ -1650,11 +1652,15 @@ public class MessagesService : IMessagesService
     private readonly AppDbContext _db;
     private readonly IRoomAccessService _access;
     private readonly IRoomConnectionManager _manager;
-    public MessagesService(AppDbContext db, IRoomAccessService access, IRoomConnectionManager manager)
+    private readonly IRobotService _robot;
+    private readonly IFileStorage _storage;
+    public MessagesService(AppDbContext db, IRoomAccessService access, IRoomConnectionManager manager, IRobotService robot, IFileStorage storage)
     {
         _db = db;
         _access = access;
         _manager = manager;
+        _robot = robot;
+        _storage = storage;
     }
 
     public async Task<List<MessageDto>> ListAsync(long userId, string slug, long? beforeId, CancellationToken ct)
@@ -1786,6 +1792,101 @@ public class MessagesService : IMessagesService
             System.Text.Json.JsonSerializer.Serialize(new { type = "message_deleted", message_id = messageId }), ct);
 
         return (StatusCodes.Status200OK, new { message = "deleted" });
+    }
+
+    /// <summary>
+    /// Generates a voice note (TTS) for an existing robot message and attaches it.
+    /// Only works if the message is from the robot user and the caller is in the room.
+    /// </summary>
+    public async Task<(int Status, object Body)> SpeakAsync(long userId, long messageId, CancellationToken ct)
+    {
+        var message = await _db.Messages.AsNoTracking().FirstOrDefaultAsync(m => m.Id == messageId, ct);
+        if (message is null)
+            throw new ApiErrorException(StatusCodes.Status404NotFound, "message not found");
+
+        var isMember = await _db.RoomMembers.AsNoTracking()
+            .AnyAsync(rm => rm.RoomId == message.RoomId && rm.UserId == userId, ct);
+        if (!isMember)
+            throw new ApiErrorException(StatusCodes.Status403Forbidden, "not in this room");
+
+        // Only robot messages can be spoken
+        var robotUser = await _db.Users.AsNoTracking()
+            .FirstOrDefaultAsync(u => u.NormalizedUsername == "ROBOT", ct);
+        if (robotUser is null || message.SenderId != robotUser.Id)
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "only robot messages can be spoken");
+
+        // Check if already has a voice attachment
+        var existingVoice = await _db.MessageAttachments
+            .Where(a => a.MessageId == messageId && a.Kind == AttachmentKind.Voice)
+            .Select(a => a.FileId)
+            .FirstOrDefaultAsync(ct);
+        if (existingVoice > 0)
+        {
+            var attDto = await _db.MessageAttachments
+                .Where(a => a.MessageId == messageId && a.Kind == AttachmentKind.Voice)
+                .Join(_db.StoredFiles, a => a.FileId, f => f.Id, (a, f) => new { a, f })
+                .Select(x => new Dtos.AttachmentDto
+                {
+                    Id = x.a.Id,
+                    Name = x.a.OriginalName,
+                    Size = x.f.Size,
+                    Mime = x.f.DetectedMime,
+                    Kind = x.a.Kind,
+                    Meta = null,
+                })
+                .FirstAsync(ct);
+            return (StatusCodes.Status200OK, new { attachment = attDto });
+        }
+
+        // Generate TTS
+        var audioBytes = await _robot.GetSpeechAsync(message.Content, ct);
+        if (audioBytes is null || audioBytes.Length == 0)
+            return (StatusCodes.Status502BadGateway, new { message = "tts unavailable" });
+
+        var key = $"robot-tts/{messageId}.wav";
+        await _storage.PutObjectAsync(key, audioBytes, "audio/wav", ct);
+
+        var stored = new StoredFile
+        {
+            Sha256 = "",
+            Size = audioBytes.Length,
+            DetectedMime = "audio/wav",
+            StorageKey = key,
+            Status = StoredFileStatus.Verified,
+            RefCount = 1,
+            ZeroSince = null,
+            CreatedAt = DateTime.UtcNow,
+        };
+        _db.StoredFiles.Add(stored);
+        await _db.SaveChangesAsync(ct);
+
+        var att = new MessageAttachment
+        {
+            MessageId = messageId,
+            FileId = stored.Id,
+            OriginalName = "robot_reply.wav",
+            Kind = AttachmentKind.Voice,
+            Meta = null,
+        };
+        _db.MessageAttachments.Add(att);
+        await _db.SaveChangesAsync(ct);
+
+        var attachmentDto = new Dtos.AttachmentDto
+        {
+            Id = att.Id,
+            Name = att.OriginalName,
+            Size = stored.Size,
+            Mime = stored.DetectedMime,
+            Kind = att.Kind,
+            Meta = null,
+        };
+
+        // Broadcast voice_ready so all clients can add the attachment
+        await _manager.BroadcastAsync($"chat_{message.Room.Slug}",
+            System.Text.Json.JsonSerializer.Serialize(new { type = "voice_ready", message_id = messageId, attachment = attachmentDto },
+                new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.SnakeCaseLower }), ct);
+
+        return (StatusCodes.Status200OK, new { attachment = attachmentDto });
     }
 }
 
