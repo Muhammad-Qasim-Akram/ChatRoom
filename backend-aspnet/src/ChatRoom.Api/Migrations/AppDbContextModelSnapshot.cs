@@ -1193,6 +1193,12 @@ namespace ChatRoom.Api.Migrations
                         .HasDefaultValue(true)
                         .HasColumnName("require_message_approval");
 
+                    b.Property<bool>("RobotEnabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("robot_enabled");
+
                     b.Property<bool>("ShowOnline")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")

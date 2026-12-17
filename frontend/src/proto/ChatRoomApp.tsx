@@ -880,14 +880,18 @@ export default function ChatRoomApp() {
 
   const filteredRooms = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return rooms;
+    const robotOn = userSettings?.robot_enabled !== false;
     return rooms.filter(
       (r) =>
+        robotOn || (r.peer?.username ?? '') !== 'robot',
+    ).filter(
+      (r) =>
+        !q ||
         roomDisplayName(r).toLowerCase().includes(q) ||
         r.name.toLowerCase().includes(q) ||
         (r.peer?.username ?? '').toLowerCase().includes(q)
     );
-  }, [rooms, query]);
+  }, [rooms, query, userSettings?.robot_enabled]);
 
   const filteredContacts = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -2219,7 +2223,8 @@ function SettingsDialog({
           notify_sounds: !!s.notify_sounds,
           notify_desktop: !!s.notify_desktop,
           notify_mentions_only: !!s.notify_mentions_only,
-          auto_download_media: s.auto_download_media !== false,
+          auto_download_media: !!s.auto_download_media,
+          robot_enabled: !!s.robot_enabled,
         });
       } catch {
         // keep defaults
