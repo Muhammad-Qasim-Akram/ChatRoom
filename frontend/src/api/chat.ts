@@ -78,7 +78,8 @@ export const getMessages = (slug: string, beforeId: number | null = null) =>
 export const getMessagesAfter = (slug: string, afterId: number) =>
   api.get(`/chat/rooms/${enc(slug)}/messages`, { params: { after_id: afterId } });
 
-export const deleteMessage = (id: number) => api.delete(`/chat/messages/${id}`);
+export const deleteMessage = (id: number, forEveryone = false) =>
+  api.delete(`/chat/messages/${id}`, { params: { forEveryone } });
 
 export const reactToMessage = (id: number, emoji: string) =>
   api.post(`/chat/messages/${id}/react`, { emoji });

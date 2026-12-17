@@ -15,11 +15,13 @@ public class MessagesController : ControllerBase
 
     static long UserId(ClaimsPrincipal u) => long.Parse(u.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
-    // Sender-only, idempotent delete. Decrements ref_count + broadcasts message_deleted.
+    // ?forEveryone=false (default): hide this message from my timeline only;
+    // the message stays intact for everyone else.
+    // ?forEveryone=true: sender-only hard delete for everyone + broadcast.
     [HttpDelete("{id:long}")]
-    public async Task<IActionResult> Delete(long id, CancellationToken ct)
+    public async Task<IActionResult> Delete(long id, [FromQuery] bool forEveryone = false, CancellationToken ct = default)
     {
-        var (status, body) = await _messages.DeleteAsync(UserId(User), id, ct);
+        var (status, body) = await _messages.DeleteAsync(UserId(User), id, forEveryone, ct);
         return StatusCode(status, body);
     }
 }

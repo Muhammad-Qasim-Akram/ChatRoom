@@ -306,6 +306,29 @@ public class MessageReactionConfiguration : IEntityTypeConfiguration<MessageReac
     }
 }
 
+public class UserHiddenMessageConfiguration : IEntityTypeConfiguration<UserHiddenMessage>
+{
+    public void Configure(EntityTypeBuilder<UserHiddenMessage> b)
+    {
+        b.ToTable("user_hidden_messages");
+        b.HasKey(h => new { h.UserId, h.MessageId });
+        b.Property(h => h.UserId).HasColumnName("user_id");
+        b.Property(h => h.MessageId).HasColumnName("message_id");
+
+        b.HasOne(h => h.User)
+            .WithMany()
+            .HasForeignKey(h => h.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        b.HasOne(h => h.Message)
+            .WithMany()
+            .HasForeignKey(h => h.MessageId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        b.HasIndex(h => h.MessageId).HasDatabaseName("ix_user_hidden_messages_message_id");
+    }
+}
+
 public class NotificationConfiguration : IEntityTypeConfiguration<Notification>
 {
     public void Configure(EntityTypeBuilder<Notification> b)

@@ -1642,7 +1642,7 @@ public interface IMessagesService
     Task<List<MessageDto>> ListAsync(long userId, string slug, long? beforeId, CancellationToken ct);
     // Phase 2: forward history pagination (?after_id=&limit=), ascending.
     Task<(List<MessageDto> Items, bool HasMore)> ListAfterAsync(long userId, string slug, long afterId, int limit, CancellationToken ct);
-    Task<(int Status, object Body)> DeleteAsync(long userId, long messageId, CancellationToken ct);
+    Task<(int Status, object Body)> DeleteAsync(long userId, long messageId, bool forEveryone = false, CancellationToken ct = default);
 }
 
 public class MessagesService : IMessagesService
@@ -1670,6 +1670,8 @@ public class MessagesService : IMessagesService
         }
 
         var query = _db.Messages.AsNoTracking().Where(m => m.RoomId == room.Id);
+        if (userId > 0)
+            query = query.Where(m => !_db.UserHiddenMessages.Any(h => h.UserId == userId && h.MessageId == m.Id));
         return await MessageQueries.ProjectAsync(_db, query, take: 30, beforeId, ct, viewerId: userId);
     }
 
@@ -1686,6 +1688,7 @@ public class MessagesService : IMessagesService
         var take = Math.Clamp(limit, 1, 100);
         var ids = await _db.Messages.AsNoTracking()
             .Where(m => m.RoomId == room.Id && m.Id > afterId)
+            .Where(m => userId <= 0 || !_db.UserHiddenMessages.Any(h => h.UserId == userId && h.MessageId == m.Id))
             .OrderBy(m => m.Id)
             .Select(m => m.Id)
             .Take(take + 1)
@@ -1699,13 +1702,33 @@ public class MessagesService : IMessagesService
         return (items, hasMore);
     }
 
-    public async Task<(int Status, object Body)> DeleteAsync(long userId, long messageId, CancellationToken ct)
+    public async Task<(int Status, object Body)> DeleteAsync(long userId, long messageId, bool forEveryone = false, CancellationToken ct = default)
     {
         var message = await _db.Messages.FirstOrDefaultAsync(m => m.Id == messageId, ct);
-        // Idempotent: deleting an already-gone message changes nothing (condition 3).
+        // Idempotent: touching an already-gone message changes nothing (condition 3).
         if (message is null)
             return (StatusCodes.Status200OK, new { message = "deleted" });
 
+        // Any room participant may hide a message from their own timeline;
+        // the message stays intact for everyone else.
+        var isMember = await _db.RoomMembers.AsNoTracking()
+            .AnyAsync(rm => rm.RoomId == message.RoomId && rm.UserId == userId, ct);
+        if (!isMember)
+            throw new ApiErrorException(StatusCodes.Status403Forbidden, "not in this room");
+
+        if (!forEveryone)
+        {
+            var already = await _db.UserHiddenMessages.AsNoTracking()
+                .AnyAsync(h => h.UserId == userId && h.MessageId == messageId, ct);
+            if (!already)
+            {
+                _db.UserHiddenMessages.Add(new UserHiddenMessage { UserId = userId, MessageId = messageId });
+                await _db.SaveChangesAsync(ct);
+            }
+            return (StatusCodes.Status200OK, new { message = "hidden" });
+        }
+
+        // Delete for everyone: sender only, hard delete + broadcast.
         if (message.SenderId != userId)
             throw new ApiErrorException(StatusCodes.Status403Forbidden, "not your message");
 

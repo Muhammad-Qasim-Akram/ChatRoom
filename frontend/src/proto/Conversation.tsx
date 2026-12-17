@@ -1798,12 +1798,12 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
 
   const clearLongPress = () => window.clearTimeout(longPressTimerRef.current);
 
-  const handleDeleteMessage = async (m: VM) => {
+  const handleDeleteMessage = async (m: VM, forEveryone = false) => {
     if (m.id <= 0) return;
     const snapshot = messages;
     setMessages((prev) => prev.filter((x) => x.id !== m.id));
     try {
-      await deleteMessage(m.id);
+      await deleteMessage(m.id, forEveryone);
     } catch {
       setMessages(snapshot);
       onToast('Could not delete this message.');
@@ -1847,7 +1847,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     let failed = 0;
     for (const m of own) {
       try {
-        await deleteMessage(m.id);
+        await deleteMessage(m.id, true);
       } catch {
         failed += 1;
       }
@@ -2482,7 +2482,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                     const t = ctxMessage;
                     setCtx(null);
                     setMenuConfirm(false);
-                    void handleDeleteMessage(t);
+                    void handleDeleteMessage(t, true);
                   }}
                 >
                   Delete
@@ -2514,6 +2514,21 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                 })}
               </div>
               <span className="ctxdiv" />
+              <button
+                type="button"
+                className="ctxitem"
+                role="menuitem"
+                onClick={() => {
+                  const t = ctxMessage;
+                  setCtx(null);
+                  void handleDeleteMessage(t, false);
+                }}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 7h16M10 7V5a1 1 0 011-1h4a1 1 0 011 1v2m3 0l-1 13a2 2 0 01-2 2H8a2 2 0 01-2-2L5 7M10 11v6M14 11v6" />
+                </svg>
+                Hide for me
+              </button>
               <button
                 type="button"
                 className="ctxitem"
@@ -2561,12 +2576,16 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                   type="button"
                   className="ctxitem danger"
                   role="menuitem"
-                  onClick={() => setMenuConfirm(true)}
+                  onClick={() => {
+                    const t = ctxMessage;
+                    setCtx(null);
+                    void handleDeleteMessage(t, true);
+                  }}
                 >
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M4 7h16M10 7V5a1 1 0 011-1h4a1 1 0 011 1v2m3 0l-1 13a2 2 0 01-2 2H8a2 2 0 01-2-2L5 7M10 11v6M14 11v6" />
                   </svg>
-                  Delete
+                  Delete for everyone
                 </button>
               ) : null}
             </>

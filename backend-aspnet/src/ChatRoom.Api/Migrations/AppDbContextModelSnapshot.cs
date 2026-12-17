@@ -1096,6 +1096,24 @@ namespace ChatRoom.Api.Migrations
                     b.ToTable("user_blocks", (string)null);
                 });
 
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.UserHiddenMessage", b =>
+                {
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("user_id");
+
+                    b.Property<long>("MessageId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("message_id");
+
+                    b.HasKey("UserId", "MessageId");
+
+                    b.HasIndex("MessageId")
+                        .HasDatabaseName("ix_user_hidden_messages_message_id");
+
+                    b.ToTable("user_hidden_messages", (string)null);
+                });
+
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.UserProfile", b =>
                 {
                     b.Property<long>("Id")
@@ -1497,6 +1515,25 @@ namespace ChatRoom.Api.Migrations
                     b.Navigation("Blocked");
 
                     b.Navigation("Blocker");
+                });
+
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.UserHiddenMessage", b =>
+                {
+                    b.HasOne("ChatRoom.Api.Data.Entities.Message", "Message")
+                        .WithMany()
+                        .HasForeignKey("MessageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("ChatRoom.Api.Data.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Message");
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.UserProfile", b =>

@@ -4,6 +4,8 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
+using ChatRoom.Api.Dtos;
+using ChatRoom.Api.Files;
 using ChatRoom.Api.Services;
 using ChatRoom.Api.Storage;
 using Microsoft.EntityFrameworkCore;
@@ -44,6 +46,7 @@ public class RealtimeService : IRealtimeService
     private readonly IRoomConnectionManager _manager;
     private readonly IUserConnectionManager _userConnections;
     private readonly IRobotService _robot;
+    private readonly IFileStorage _storage;
     private readonly int _maxFilesPerMessage;
     private readonly MessagesOptions _messagesOptions;
     private readonly ReactionsOptions _reactionsOptions;
@@ -67,6 +70,7 @@ public class RealtimeService : IRealtimeService
         IRoomConnectionManager manager,
         IUserConnectionManager userConnections,
         IOptions<StorageOptions> storage,
+        IFileStorage fileStorage,
         IRobotService robot,
         IOptions<MessagesOptions>? messagesOptions = null,
         IOptions<ReactionsOptions>? reactionsOptions = null,
@@ -78,6 +82,7 @@ public class RealtimeService : IRealtimeService
         _manager = manager;
         _userConnections = userConnections;
         _robot = robot;
+        _storage = fileStorage;
         _maxFilesPerMessage = storage.Value.Limits.MaxFilesPerMessage;
         _messagesOptions = messagesOptions?.Value ?? new MessagesOptions();
         _reactionsOptions = reactionsOptions?.Value ?? new ReactionsOptions();
@@ -343,6 +348,58 @@ public class RealtimeService : IRealtimeService
                     if (botMember is not null) botMember.LastReadMessageId = botMsg.Id;
                     await _db.SaveChangesAsync(ct);
 
+                    // ---- Groq TTS: speak the bot reply as a voice attachment ----
+                    AttachmentDto? ttsAttachment = null;
+                    try
+                    {
+                        var audioBytes = await _robot.GetSpeechAsync(botMsg.Content, ct);
+                        if (audioBytes is { Length: > 0 })
+                        {
+                            var key = $"robot-tts/{botMsg.Id}.wav";
+                            await _storage.PutObjectAsync(key, audioBytes, "audio/wav", ct);
+
+                            var stored = new StoredFile
+                            {
+                                Sha256 = "",
+                                Size = audioBytes.Length,
+                                DetectedMime = "audio/wav",
+                                StorageKey = key,
+                                Status = StoredFileStatus.Verified,
+                                RefCount = 1,
+                                ZeroSince = null,
+                                CreatedAt = DateTime.UtcNow,
+                            };
+                            _db.StoredFiles.Add(stored);
+                            await _db.SaveChangesAsync(ct);
+
+                            var att = new MessageAttachment
+                            {
+                                MessageId = botMsg.Id,
+                                FileId = stored.Id,
+                                OriginalName = "robot_reply.wav",
+                                Kind = AttachmentKind.Voice,
+                                Meta = null,
+                            };
+                            _db.MessageAttachments.Add(att);
+                            await _db.SaveChangesAsync(ct);
+
+                            ttsAttachment = new Dtos.AttachmentDto
+                            {
+                                Id = att.Id,
+                                Name = att.OriginalName,
+                                Size = stored.Size,
+                                Mime = stored.DetectedMime,
+                                Kind = att.Kind,
+                                Meta = null,
+                            };
+                        }
+                    }
+                    catch
+                    {
+                        // TTS is best-effort: the text reply still arrives without audio.
+                        ttsAttachment = null;
+                    }
+
                     var botUser = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == botId, ct);
                     await _manager.BroadcastAsync($"chat_{room.Slug}", JsonSerializer.Serialize(new
                     {
@@ -353,7 +410,7 @@ public class RealtimeService : IRealtimeService
                         avatar_url = botUser is not null ? AvatarUrls.Of(botUser) : "",
                         timestamp = FormatTimestamp(botMsg.Timestamp),
                         client_message_id = (string?)null,
-                        attachments = new List<object>(),
+                        attachments = ttsAttachment is not null ? new List<object> { ttsAttachment as object } : new List<object>(),
                     }, JsonOpts), ct);
                 }
             }

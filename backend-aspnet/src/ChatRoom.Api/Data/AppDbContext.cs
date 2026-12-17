@@ -28,6 +28,7 @@ public class AppDbContext : DbContext
     public DbSet<Report> Reports => Set<Report>();
     public DbSet<StoredFile> StoredFiles => Set<StoredFile>();
     public DbSet<MessageAttachment> MessageAttachments => Set<MessageAttachment>();
+    public DbSet<UserHiddenMessage> UserHiddenMessages => Set<UserHiddenMessage>();
     public DbSet<FileUpload> FileUploads => Set<FileUpload>();
     public DbSet<Call> Calls => Set<Call>();
     public DbSet<CallParticipant> CallParticipants => Set<CallParticipant>();

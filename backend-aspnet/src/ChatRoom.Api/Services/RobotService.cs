@@ -91,6 +91,34 @@ if (root.TryGetProperty("choices", out var choices) && choices.ValueKind == Json
         return null;
     }
 
+    public async Task<byte[]?> GetSpeechAsync(string text, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(_groq.ApiKey)) return null;
+        if (string.IsNullOrWhiteSpace(text)) return null;
+
+        var payload = new
+        {
+            model = _groq.TtsModel,
+            input = text,
+            voice = _groq.TtsVoice,
+            response_format = "wav",
+        };
+        var json = JsonSerializer.Serialize(payload);
+        using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.groq.com/openai/v1/audio/speech")
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _groq.ApiKey);
+
+        using var res = await _http.CreateClient().SendAsync(req, ct);
+        if (!res.IsSuccessStatusCode)
+        {
+            _logger.LogWarning("Groq TTS returned {StatusCode}", res.StatusCode);
+            return null;
+        }
+        return await res.Content.ReadAsByteArrayAsync(ct);
+    }
+
     private static string BuildSystemPrompt(User user, IReadOnlyList<RobotContact> contacts)
     {
         var displayName = string.IsNullOrWhiteSpace(user.DisplayName) ? user.Username : user.DisplayName;
