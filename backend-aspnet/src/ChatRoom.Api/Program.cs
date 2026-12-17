@@ -378,6 +378,9 @@ builder.Services.AddScoped<ISettingsService, SettingsService>();
 builder.Services.AddScoped<IPrivacyPolicy, PrivacyPolicy>();
 builder.Services.Configure<CallsOptions>(builder.Configuration.GetSection("Calls"));
 builder.Services.Configure<LiveKitOptions>(builder.Configuration.GetSection("LiveKit"));
+builder.Services.Configure<GroqOptions>(builder.Configuration.GetSection("Groq"));
+builder.Services.AddScoped<IRobotService, RobotService>();
+builder.Services.AddHttpClient();
 builder.Services.AddSingleton<ICallProvider, LiveKitCallProvider>();
 builder.Services.AddSingleton<ICallInviteRateLimiter, InMemoryCallInviteRateLimiter>();
 builder.Services.AddSingleton<MessageSendRateLimiter>(sp =>

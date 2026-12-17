@@ -43,6 +43,7 @@ public class RealtimeService : IRealtimeService
     private readonly IRoomAccessService _access;
     private readonly IRoomConnectionManager _manager;
     private readonly IUserConnectionManager _userConnections;
+    private readonly IRobotService _robot;
     private readonly int _maxFilesPerMessage;
     private readonly MessagesOptions _messagesOptions;
     private readonly ReactionsOptions _reactionsOptions;
@@ -66,6 +67,7 @@ public class RealtimeService : IRealtimeService
         IRoomConnectionManager manager,
         IUserConnectionManager userConnections,
         IOptions<StorageOptions> storage,
+        IRobotService robot,
         IOptions<MessagesOptions>? messagesOptions = null,
         IOptions<ReactionsOptions>? reactionsOptions = null,
         MessageSendRateLimiter? sendRateLimiter = null,
@@ -75,6 +77,7 @@ public class RealtimeService : IRealtimeService
         _access = access;
         _manager = manager;
         _userConnections = userConnections;
+        _robot = robot;
         _maxFilesPerMessage = storage.Value.Limits.MaxFilesPerMessage;
         _messagesOptions = messagesOptions?.Value ?? new MessagesOptions();
         _reactionsOptions = reactionsOptions?.Value ?? new ReactionsOptions();
@@ -308,6 +311,53 @@ public class RealtimeService : IRealtimeService
         // member; unread_count is per-recipient (sender's own is computed from
         // their just-advanced read pointer).
         await BroadcastRoomActivityAsync(user, room, message, resolved, ct);
+
+        // ---------------------------- Robot response ----------------------------
+        // If this is the user's Robot direct room and the sender is not the bot,
+        // generate a Groq response and broadcast it as a bot message.
+        if (user.Username != "robot")
+        {
+            var botUserId = await _db.RoomMembers.AsNoTracking()
+                .Where(m => m.RoomId == room.Id && m.User.NormalizedUsername == "ROBOT")
+                .Select(m => (long?)m.UserId)
+                .FirstOrDefaultAsync(ct);
+            if (botUserId is { } botId && botId > 0)
+            {
+                var botReply = await _robot.GetResponseAsync(user.Id, content, ct);
+                if (!string.IsNullOrWhiteSpace(botReply))
+                {
+                    var botMsg = new Message
+                    {
+                        RoomId = room.Id,
+                        SenderId = botId,
+                        Content = botReply.Trim(),
+                        Timestamp = DateTime.UtcNow,
+                    };
+                    _db.Messages.Add(botMsg);
+                    await _db.SaveChangesAsync(ct);
+
+                    var robotRoom = await _db.Rooms.FirstAsync(r => r.Id == room.Id, ct);
+                    robotRoom.LastMessageId = botMsg.Id;
+                    robotRoom.LastMessageAt = botMsg.Timestamp;
+                    var botMember = await _db.RoomMembers.FirstOrDefaultAsync(m => m.RoomId == room.Id && m.UserId == botId, ct);
+                    if (botMember is not null) botMember.LastReadMessageId = botMsg.Id;
+                    await _db.SaveChangesAsync(ct);
+
+                    var botUser = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == botId, ct);
+                    await _manager.BroadcastAsync($"chat_{room.Slug}", JsonSerializer.Serialize(new
+                    {
+                        type = "message",
+                        message_id = botMsg.Id,
+                        message = botMsg.Content,
+                        username = "robot",
+                        avatar_url = botUser is not null ? AvatarUrls.Of(botUser) : "",
+                        timestamp = FormatTimestamp(botMsg.Timestamp),
+                        client_message_id = (string?)null,
+                        attachments = new List<object>(),
+                    }, JsonOpts), ct);
+                }
+            }
+        }
 
         return JsonSerializer.Serialize(new
         {
