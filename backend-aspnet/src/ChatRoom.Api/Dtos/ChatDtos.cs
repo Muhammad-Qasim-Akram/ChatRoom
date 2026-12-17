@@ -102,6 +102,7 @@ public class UserSettingsDto
     public bool NotifyMentionsOnly { get; set; }
     public bool AutoDownloadMedia { get; set; }
     public string Theme { get; set; } = "system";
+    public bool RobotEnabled { get; set; } = true;
     public DateTime UpdatedAt { get; set; }
 }
 
@@ -164,6 +165,7 @@ public class UpdateSettingsRequest
     public bool? NotifyMentionsOnly { get; set; }
     public bool? AutoDownloadMedia { get; set; }
     public string? Theme { get; set; }
+    public bool? RobotEnabled { get; set; }
 }
 
 // ---- Phase 2 presence ----

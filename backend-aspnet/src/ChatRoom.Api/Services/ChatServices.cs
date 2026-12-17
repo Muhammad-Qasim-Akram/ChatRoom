@@ -155,6 +155,12 @@ public interface IRoomsService
     Task<RoomDto> CreateDirectBetweenAsync(long userId, long otherUserId, CancellationToken ct);
     // Phase 3C: per-room mute (until = null clears via SetMuteAsync with null).
     Task<DateTime?> SetMuteAsync(long userId, string slug, DateTime? until, CancellationToken ct);
+    // Robot room: ensure the per-user Robot direct room exists (only when
+    // RobotEnabled is on); returns null when the toggle is off or the room
+    // should be hidden.
+    Task<RoomDto?> EnsureRobotRoomAsync(long userId, CancellationToken ct);
+    // True when a room is the caller's Robot direct room (peer is the bot user).
+    Task<bool> IsRobotRoomAsync(long userId, long roomId, CancellationToken ct);
 }
 
 public class RoomsService : IRoomsService
@@ -286,8 +292,25 @@ public class RoomsService : IRoomsService
     {
         // Only rooms the user may see: public OR the user is a member.
         // For direct rooms the title is the OTHER user's name (computed per viewer).
-        return await _db.Rooms.AsNoTracking()
-            .Where(r => r.RoomType == RoomTypes.Public || r.RoomMembers.Any(rm => rm.UserId == userId))
+        var settings = await _db.UserSettings.AsNoTracking()
+            .FirstOrDefaultAsync(s => s.UserId == userId, ct);
+        var robotEnabled = settings?.RobotEnabled ?? true;
+
+        var query = _db.Rooms.AsNoTracking()
+            .Where(r => r.RoomType == RoomTypes.Public || r.RoomMembers.Any(rm => rm.UserId == userId));
+        if (!robotEnabled)
+        {
+            query = query.Where(r => !r.RoomMembers
+                .Any(m => m.User.NormalizedUsername == RobotUsername.ToUpperInvariant()));
+        }
+
+        if (robotEnabled)
+        {
+            // Ensure the robot room exists so it appears in the list.
+            await EnsureRobotRoomAsync(userId, ct);
+        }
+
+        return await query
             .OrderBy(r => r.Name)
             .Select(r => new RoomDto
             {
@@ -497,6 +520,14 @@ public class RoomsService : IRoomsService
     {
         var room = await _access.GetAccessibleRoomBySlugAsync(userId, slug, ct);
         if (room is null) return null;
+
+        // Hide the Robot room when the toggle is off (treat as not found).
+        if (await IsRobotRoomAsync(userId, room.Id, ct))
+        {
+            var settings = await _db.UserSettings.AsNoTracking()
+                .FirstOrDefaultAsync(s => s.UserId == userId, ct);
+            if (settings?.RobotEnabled != true) return null;
+        }
 
         var recent = await MessageQueries.ProjectAsync(
             _db,
@@ -898,8 +929,25 @@ public class RoomsService : IRoomsService
         limit = ClampLimit(limit);
         var after = DecodeCursor(cursor);
 
+        // Robot room visibility: when the toggle is off, exclude robot rooms
+        // from the list; when on, ensure the per-user robot room exists.
+        var settings = await _db.UserSettings.AsNoTracking()
+            .FirstOrDefaultAsync(s => s.UserId == userId, ct);
+        var robotEnabled = settings?.RobotEnabled ?? true;
+
         var query = _db.Rooms.AsNoTracking()
             .Where(r => r.RoomMembers.Any(m => m.UserId == userId));
+        if (!robotEnabled)
+        {
+            query = query.Where(r => !r.RoomMembers
+                .Any(m => m.User.NormalizedUsername == RobotUsername.ToUpperInvariant()));
+        }
+
+        if (robotEnabled)
+        {
+            // Ensure the robot room exists (creates + seeds greeting on first use).
+            await EnsureRobotRoomAsync(userId, ct);
+        }
         if (after is not null)
         {
             var (at, id) = after.Value;
@@ -1480,6 +1528,110 @@ public class RoomsService : IRoomsService
             Peer = peer,
             MemberPreviews = isDirect ? new List<MemberPreviewDto>() : await GetMemberPreviewsAsync(room.Id, userId, ct),
         };
+    }
+
+    // ---------------------------- Robot room ----------------------------
+
+    private static readonly string RobotUsername = "robot";
+
+    private async Task<User> GetOrCreateBotUserAsync(CancellationToken ct)
+    {
+        var bot = await _db.Users.FirstOrDefaultAsync(u => u.NormalizedUsername == RobotUsername.ToUpperInvariant(), ct);
+        if (bot is not null) return bot;
+
+        bot = new User
+        {
+            Username = RobotUsername,
+            NormalizedUsername = RobotUsername.ToUpperInvariant(),
+            Email = "robot@chatroom.local",
+            NormalizedEmail = "ROBOT@CHATROOM.LOCAL",
+            Password = "",
+            IsActive = true,
+            IsSuperuser = false,
+            IsStaff = false,
+            DateJoined = DateTime.UtcNow,
+            DisplayName = "Robot",
+        };
+        _db.Users.Add(bot);
+        await _db.SaveChangesAsync(ct);
+        return bot;
+    }
+
+    public async Task<RoomDto?> EnsureRobotRoomAsync(long userId, CancellationToken ct)
+    {
+        // Only create/show the robot room when the toggle is on.
+        var settings = await _db.UserSettings.AsNoTracking()
+            .FirstOrDefaultAsync(s => s.UserId == userId, ct);
+        var robotEnabled = settings?.RobotEnabled ?? true;
+        if (!robotEnabled) return null;
+
+        var bot = await GetOrCreateBotUserAsync(ct);
+
+        var min = Math.Min(userId, bot.Id);
+        var max = Math.Max(userId, bot.Id);
+        var pairKey = $"{min}:{max}";
+        var slug = $"direct-{min}-{max}";
+
+        // Idempotent: return existing robot room if it already exists.
+        var existing = await _db.Rooms.AsNoTracking()
+            .FirstOrDefaultAsync(r => r.PairKey == pairKey && r.RoomType == RoomTypes.Direct, ct);
+        if (existing is not null)
+            return await GetDtoByIdAsync(userId, existing.Id, ct);
+
+        ThrowIfRoomFull(2);
+
+        var now = DateTime.UtcNow;
+        var room = new Room
+        {
+            Name = slug,
+            Slug = slug,
+            CreatedAt = now,
+            RoomType = RoomTypes.Direct,
+            PairKey = pairKey,
+            CreatedBy = userId,
+        };
+        room.RoomMembers.Add(new RoomMember { UserId = userId, Role = RoomRoles.Member, JoinedAt = now });
+        room.RoomMembers.Add(new RoomMember { UserId = bot.Id, Role = RoomRoles.Owner, JoinedAt = now });
+
+        _db.Rooms.Add(room);
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException)
+        {
+            _db.ChangeTracker.Clear();
+            var again = await _db.Rooms.AsNoTracking()
+                .FirstOrDefaultAsync(r => r.PairKey == pairKey && r.RoomType == RoomTypes.Direct, ct);
+            if (again is not null)
+                return await GetDtoByIdAsync(userId, again.Id, ct);
+            throw;
+        }
+
+        // Seed a greeting from the Robot (silent until AI is wired).
+        var greeting = new Message
+        {
+            RoomId = room.Id,
+            SenderId = bot.Id,
+            Content = "Hello! I'm your Robot assistant. I can tell you about ChatRoom's features — rooms, direct messages, calls, files, voice notes, and more. Ask me anything!",
+            Timestamp = now,
+            MessageType = "text",
+        };
+        _db.Messages.Add(greeting);
+        room.LastMessageId = greeting.Id;
+        room.LastMessageAt = greeting.Timestamp;
+        await _db.SaveChangesAsync(ct);
+
+        return await GetDtoByIdAsync(userId, room.Id, ct);
+    }
+
+    public async Task<bool> IsRobotRoomAsync(long userId, long roomId, CancellationToken ct)
+    {
+        var room = await _db.Rooms.AsNoTracking()
+            .Include(r => r.RoomMembers).ThenInclude(m => m.User)
+            .FirstOrDefaultAsync(r => r.Id == roomId, ct);
+        if (room is null || room.RoomType != RoomTypes.Direct) return false;
+        return room.RoomMembers.Any(m => m.User.NormalizedUsername == RobotUsername.ToUpperInvariant());
     }
 }
 
@@ -2220,6 +2372,7 @@ public class SettingsService : ISettingsService
                 NotifyMentionsOnly = false,
                 AutoDownloadMedia = true,
                 Theme = "system",
+                RobotEnabled = true,
                 UpdatedAt = DateTime.UtcNow,
             };
         }
@@ -2236,6 +2389,7 @@ public class SettingsService : ISettingsService
             NotifyMentionsOnly = settings.NotifyMentionsOnly,
             AutoDownloadMedia = settings.AutoDownloadMedia,
             Theme = settings.Theme,
+            RobotEnabled = settings.RobotEnabled,
             UpdatedAt = settings.UpdatedAt,
         };
     }
@@ -2280,6 +2434,7 @@ public class SettingsService : ISettingsService
         if (req.NotifyDesktop is not null) settings.NotifyDesktop = req.NotifyDesktop.Value;
         if (req.NotifyMentionsOnly is not null) settings.NotifyMentionsOnly = req.NotifyMentionsOnly.Value;
         if (req.AutoDownloadMedia is not null) settings.AutoDownloadMedia = req.AutoDownloadMedia.Value;
+        if (req.RobotEnabled is not null) settings.RobotEnabled = req.RobotEnabled.Value;
 
         settings.UpdatedAt = DateTime.UtcNow;
         await _db.SaveChangesAsync(ct);

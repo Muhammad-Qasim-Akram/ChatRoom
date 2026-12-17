@@ -89,6 +89,7 @@ public class UserSettingsConfiguration : IEntityTypeConfiguration<UserSettings>
         b.Property(s => s.NotifyMentionsOnly).HasColumnName("notify_mentions_only").HasDefaultValue(false);
         b.Property(s => s.AutoDownloadMedia).HasColumnName("auto_download_media").HasDefaultValue(true);
         b.Property(s => s.Theme).HasColumnName("theme").HasMaxLength(20).HasDefaultValue("system");
+        b.Property(s => s.RobotEnabled).HasColumnName("robot_enabled").HasDefaultValue(true);
         b.Property(s => s.UpdatedAt).HasColumnName("updated_at");
 
         b.HasOne(s => s.User)

@@ -444,6 +444,27 @@ if (!app.Environment.IsEnvironment("Testing"))
     using var scope = app.Services.CreateScope();
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     await db.Database.MigrateAsync();
+
+    // Seed the system/bot user used for Robot rooms (idempotent).
+    var botUser = await db.Users.FirstOrDefaultAsync(u => u.Username == "robot", default);
+    if (botUser is null)
+    {
+        botUser = new User
+        {
+            Username = "robot",
+            NormalizedUsername = "ROBOT",
+            Email = "robot@chatroom.local",
+            NormalizedEmail = "ROBOT@CHATROOM.LOCAL",
+            Password = "",
+            IsActive = true,
+            IsSuperuser = false,
+            IsStaff = false,
+            DateJoined = DateTime.UtcNow,
+            DisplayName = "Robot",
+        };
+        db.Users.Add(botUser);
+        await db.SaveChangesAsync(default);
+    }
 }
 
 // ---------------------------------------------------------------------------

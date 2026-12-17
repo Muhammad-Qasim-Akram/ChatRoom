@@ -185,6 +185,7 @@ export interface UserSettingsDto {
   notify_mentions_only: boolean;
   auto_download_media: boolean;
   theme: string;
+  robot_enabled: boolean;
   updated_at: string;
 }
 
@@ -230,4 +231,5 @@ export interface UpdateSettingsRequest {
   notify_mentions_only?: boolean | null;
   auto_download_media?: boolean | null;
   theme?: string | null;
+  robot_enabled?: boolean | null;
 }

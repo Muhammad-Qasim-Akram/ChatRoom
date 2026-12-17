@@ -148,6 +148,7 @@ public class AuthService : IAuthService
             NotifyDesktop = false,
             NotifyMentionsOnly = false,
             Theme = "system",
+            RobotEnabled = true,
             UpdatedAt = DateTime.UtcNow
         });
 
@@ -925,8 +926,9 @@ public class AuthService : IAuthService
                 NotifySounds = true,
                 NotifyDesktop = false,
                 NotifyMentionsOnly = false,
-                Theme = "system",
-                UpdatedAt = DateTime.UtcNow
+            Theme = "system",
+            RobotEnabled = true,
+            UpdatedAt = DateTime.UtcNow
             });
 
             // Mark token as used

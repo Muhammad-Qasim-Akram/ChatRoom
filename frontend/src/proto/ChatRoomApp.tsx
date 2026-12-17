@@ -2149,6 +2149,7 @@ interface SettingsFormState {
   notify_desktop: boolean;
   notify_mentions_only: boolean;
   auto_download_media: boolean;
+  robot_enabled: boolean;
 }
 
 function SettingsDialog({
@@ -2187,6 +2188,7 @@ function SettingsDialog({
     notify_desktop: false,
     notify_mentions_only: false,
     auto_download_media: true,
+    robot_enabled: true,
   });
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
@@ -2238,7 +2240,7 @@ function SettingsDialog({
     setForm((prev) => ({ ...prev, [key]: value }));
 
   const toggle = (
-    key: 'discoverable' | 'require_message_approval' | 'show_online' | 'read_receipts' | 'notify_sounds' | 'notify_desktop' | 'notify_mentions_only' | 'auto_download_media',
+    key: 'discoverable' | 'require_message_approval' | 'show_online' | 'read_receipts' | 'notify_sounds' | 'notify_desktop' | 'notify_mentions_only' | 'auto_download_media' | 'robot_enabled',
     title: string,
     desc?: string
   ) => (
@@ -2333,6 +2335,7 @@ function SettingsDialog({
         notify_desktop: form.notify_desktop,
         notify_mentions_only: form.notify_mentions_only,
         auto_download_media: form.auto_download_media,
+        robot_enabled: form.robot_enabled,
         theme: themeChoice,
       });
       onSettingsLoaded(settingsRes.data);
@@ -2449,6 +2452,7 @@ function SettingsDialog({
       <div className="sec">
         <h3>Media</h3>
         {toggle('auto_download_media', 'Auto-download media', 'Download videos and voice notes automatically. When off, tap the download button on a file to fetch it.')}
+        {toggle('robot_enabled', 'Robot assistant', 'Show the Robot direct room in your chat list. The Robot greets you and can answer questions about ChatRoom (AI replies coming later).')}
       </div>
 
       <div className="sec">

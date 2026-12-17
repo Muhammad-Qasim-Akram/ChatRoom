@@ -13,6 +13,7 @@ public class UserSettings
     public bool NotifyMentionsOnly { get; set; } = false;
     public bool AutoDownloadMedia { get; set; } = true;
     public string Theme { get; set; } = "system";   // system | light | dark
+    public bool RobotEnabled { get; set; } = true;   // show the Robot direct room in the room list
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
     public User User { get; set; } = null!; // navigation
