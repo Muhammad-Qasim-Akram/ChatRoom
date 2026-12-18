@@ -109,6 +109,57 @@ h1,h2,h3,.d{font-family:'Bricolage Grotesque',Figtree,sans-serif}
 .av.sm .dot{width:7px;height:7px;border-width:1px}
 .rxs{position:relative;display:flex;gap:4px;flex-wrap:wrap;margin:-9px 10px 0;z-index:3}
 .me .rxs{justify-content:flex-end}
+
+/* ---- Robot (AI) messages: default bubble, markdown, always-visible actions ---- */
+.message.bot{max-width:min(660px,94%)}
+.bot .b{background:var(--in-bg);color:var(--in-text);border:1px solid var(--in-border);width:fit-content;max-width:100%;padding:11px 16px 10px;border-radius:20px 20px 20px 6px;cursor:pointer;overflow-wrap:anywhere;line-height:1.55}
+.bot .b .bbody{display:block}
+.bot .b.md{white-space:normal;padding:14px 18px 16px;line-height:1.55;border-radius:22px 22px 22px 6px}
+.bot .b.md>*+*{margin-top:.8em}
+.bot .b.md h4{font-size:14.5px;font-weight:700;margin-top:1.3em;letter-spacing:-.005em}
+.bot .b.md h4+ul,.bot .b.md h4+ol{margin-top:.55em}
+.bot .b.md ul,.bot .b.md ol{display:grid;gap:.55em;padding-left:1.25em;margin:.8em 0 0}
+.bot .b.md li::marker{color:var(--acc)}
+.bot .b.md ol li::marker{color:var(--mu);font-weight:600}
+.bot .b.md strong{font-weight:650}
+.bot .b.md a{text-decoration:underline;text-underline-offset:3px}
+.bot .b.md code{font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:rgba(255,255,255,.10);padding:1px 6px;border-radius:6px}
+.bot .b.md pre{background:rgba(255,255,255,.10);border-radius:14px;padding:12px 14px;overflow:auto}
+.bot .b.md pre code{padding:0;background:none}
+
+/* Under-message row: time on the left, actions in their own space so nothing covers a bubble */
+.under{display:flex;align-items:center;gap:8px;line-height:1;white-space:nowrap;min-height:30px;margin:0 2px;font-size:11.5px;color:var(--mu)}
+.under.mine{flex-direction:row-reverse}
+.under .e{color:var(--danger);font-size:12.5px}
+.tray{display:flex;align-items:center;gap:6px}
+.hov{display:flex;align-items:center;gap:1px;opacity:0;visibility:hidden;transition:opacity .15s}
+.message:hover .hov,.message:focus-within .hov,.message.open .hov{opacity:1;visibility:visible}
+.emo,.mini{min-width:28px;height:28px;border-radius:999px;display:grid;place-items:center;font-size:15px;line-height:1;color:var(--mu)}
+.emo:hover,.mini:hover{background:var(--hov);color:var(--tx)}
+.mini .cr-i{width:16px;height:16px}
+.cr-i{width:16px;height:16px;flex:none}
+
+/* Listen + Copy: one connected frosted, tinted group (Material 3 Expressive) */
+.vgroup{display:inline-flex;gap:2px;padding:3px;border-radius:999px;background:color-mix(in srgb,var(--acc) 16%,rgba(255,255,255,.55));-webkit-backdrop-filter:blur(14px) saturate(1.5);backdrop-filter:blur(14px) saturate(1.5);box-shadow:inset 0 0 0 1px rgba(255,255,255,.6)}
+[data-theme=dark] .vgroup{background:color-mix(in srgb,var(--acc) 22%,rgba(44,38,40,.6));box-shadow:inset 0 0 0 1px rgba(255,255,255,.09)}
+.vb{height:34px;display:inline-flex;align-items:center;justify-content:center;gap:7px;color:var(--tx);font-size:13px;font-weight:650;transition:border-radius .4s cubic-bezier(.34,1.56,.64,1),transform .4s cubic-bezier(.34,1.56,.64,1),background .2s}
+.vb .cr-i{width:18px;height:18px}
+.vb.l{padding:0 16px 0 13px;border-radius:999px 11px 11px 999px}
+.vb.l:only-child{border-radius:999px}
+.vb.r{width:40px;border-radius:11px 999px 999px 11px;padding:0}
+.vb:hover{background:color-mix(in srgb,var(--acc) 24%,transparent);border-radius:999px}
+.vb:active{transform:scale(.93)}
+.vb.on{background:var(--acc);color:#221e1f;border-radius:999px}
+.vb.on .eq i{background:#221e1f}
+.vb.done{color:#1d7a43}
+[data-theme=dark] .vb.done{color:#6fd99a}
+.eq{display:flex;align-items:center;gap:2px;height:16px}
+.eq i{width:3px;height:16px;border-radius:2px;background:var(--acc);transform:scaleY(.4);animation:eq .8s ease-in-out infinite alternate}
+.eq i:nth-child(2){animation-delay:.2s}.eq i:nth-child(3){animation-delay:.4s}
+@keyframes eq{to{transform:scaleY(1)}}
+
+/* Robot message: hover tray shows reactions + delete/report (non-bot only); vgroup is always visible for bots */
+.bot .under .tray{align-items:center}
 .rx{position:relative;display:inline-flex;align-items:center;gap:3px;background:var(--card);color:var(--tx);border:1px solid var(--ln);border-radius:99px;padding:2px 9px;font-size:13px;line-height:1.4;min-height:26px;box-shadow:0 1px 4px rgba(0,0,0,.18);cursor:pointer;transition:transform .15s,border-color .15s,background .15s}
 .rx:hover{transform:scale(1.07)}
 .rx:active{transform:scale(.94)}
@@ -119,14 +170,10 @@ h1,h2,h3,.d{font-family:'Bricolage Grotesque',Figtree,sans-serif}
 .rbar{position:absolute;top:0;left:4px;display:flex;gap:2px;background:var(--card);border-radius:99px;padding:3px 6px;box-shadow:0 2px 10px rgba(0,0,0,.28);z-index:4;opacity:0;pointer-events:none;transform:translateY(-6px);transition:opacity .18s,transform .18s}
 .me .rbar{left:auto;right:4px}
 .m:hover .rbar,.m:focus-within .rbar,.rbar.open{opacity:1;pointer-events:auto;transform:none}
-.rbar button{font-size:17px;line-height:1.2;padding:4px 6px;border-radius:50%;transition:transform .12s,background .12s}
+.bot .rbar{display:none}
+.m .rbar button{font-size:17px;line-height:1.2;padding:4px 6px;border-radius:50%;transition:transform .12s,background .12s}
 .rbar button:hover{transform:scale(1.28);background:var(--hov)}
 .rbar button.on{background:color-mix(in srgb,var(--acc) 28%,transparent)}
-.speakbtn{display:inline-flex;align-items:center;gap:5px;background:var(--card);color:var(--tx);border:1px solid var(--ln);border-radius:99px;padding:2px 10px;font-size:12px;line-height:1.4;min-height:26px;box-shadow:0 1px 4px rgba(0,0,0,.18);cursor:pointer;transition:transform .15s,border-color .15s,background .15s;margin:0 10px 6px}
-.speakbtn:hover{transform:scale(1.05);background:var(--hov);border-color:var(--acc)}
-.speakbtn:active{transform:scale(.95)}
-.speakbtn .spk-emoji{font-size:14px;line-height:1}
-.speakbtn .spk{font-weight:600;font-size:12px}
 .ctxmenu{position:fixed;z-index:60;width:min(248px,calc(100vw - 16px));background:var(--card);color:var(--tx);border-radius:22px;padding:8px;box-shadow:0 12px 32px rgba(0,0,0,.32),0 2px 8px rgba(0,0,0,.2);animation:ctxin .18s cubic-bezier(.2,.9,.3,1.2)}
 @keyframes ctxin{from{opacity:0;transform:scale(.92) translateY(4px)}}
 .ctxreact{display:flex;gap:2px;padding:4px 6px 8px}

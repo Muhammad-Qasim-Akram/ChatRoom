@@ -467,6 +467,16 @@ if (!app.Environment.IsEnvironment("Testing"))
         };
         db.Users.Add(botUser);
         await db.SaveChangesAsync(default);
+
+        // Give the robot an online profile so it shows as online, not away.
+        db.UserProfiles.Add(new UserProfile
+        {
+            UserId = botUser.Id,
+            Bio = "ChatRoom assistant — I can chat, describe images, and speak voice notes.",
+            IsOnline = true,
+            LastSeen = DateTime.UtcNow,
+        });
+        await db.SaveChangesAsync(default);
     }
 }
 

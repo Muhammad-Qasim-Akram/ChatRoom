@@ -2,12 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { tokenStore } from '../auth/tokenStore';
 import { refreshAccessToken } from '../auth/session';
-import { deleteMessage, getMessages, getRoom, markRead, speakMessage } from '../api/chat';
+import { deleteMessage, getMessages, getRoom, markRead } from '../api/chat';
 import { compressImage, compressVideo, fetchDownloadBlob, getDownloadUrl, getThumbnailUrl, saveBlobAs, saveBlobWithPicker, uploadFile } from '../api/files';
 import { parseUtc } from '../utils/time';
 import { emojiOnlyGraphemes, splitEmojiRuns } from '../utils/emoji';
 import type { AttachmentDto, MessageDto } from '../types';
 import { Avatar } from './Avatar';
+import { MarkdownBody, toPlainText } from './AiMessage';
 
 interface VMAttachment extends AttachmentDto {
   upload_id?: number;
@@ -173,6 +174,30 @@ function renderContent(text: string) {
 }
 
 const REACT_EMOJIS = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
+
+// One message can be read aloud at a time using the browser speech synthesis.
+function useSpeech() {
+  const [speakingId, setSpeakingId] = useState<number | null>(null);
+  useEffect(() => () => window.speechSynthesis?.cancel(), []);
+  const toggle = (id: number, text: string) => {
+    const ss = window.speechSynthesis;
+    if (!ss) return false;
+    if (speakingId === id) {
+      ss.cancel();
+      setSpeakingId(null);
+      return true;
+    }
+    ss.cancel();
+    setSpeakingId(id);
+    const u = new SpeechSynthesisUtterance(toPlainText(text));
+    const done = () => setSpeakingId((cur) => (cur === id ? null : cur));
+    u.onend = done;
+    u.onerror = done;
+    ss.speak(u);
+    return true;
+  };
+  return { speakingId, toggle };
+}
 
 function fmtDuration(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00';
@@ -903,6 +928,8 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   const insertEmojiRef = useRef<(emoji: string) => void>(() => undefined);
   const longPressTimerRef = useRef<number | undefined>(undefined);
   const longPressFiredRef = useRef(false);
+  const speech = useSpeech();
+  const [copiedId, setCopiedId] = useState<number | null>(null);
 
   const msgsRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -1878,8 +1905,10 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   const copyMessageText = async (m: VM) => {
     setCtx(null);
     try {
-      await navigator.clipboard.writeText(m.content);
+      await navigator.clipboard.writeText(toPlainText(m.content));
+      setCopiedId(m.id);
       onToast('Copied');
+      window.setTimeout(() => setCopiedId((cur) => (cur === m.id ? null : cur)), 1800);
     } catch {
       onToast('Could not copy this message.');
     }
@@ -1962,10 +1991,12 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       }
     }
 
+    const isRobot = !mine && m.sender_username === 'robot';
+    const botBubble = isRobot ? ' b md' : '';
     return (
       <div
         key={`${m.id}-${m.clientId ?? ''}`}
-        className={`m${mine ? ' me' : ''}${opts.groupStart ? ' gs' : ''}${selectedIds.includes(m.id) ? ' sel' : ''}`}
+        className={`m${mine ? ' me' : ''}${isRobot ? ' bot' : ''}${opts.groupStart ? ' gs' : ''}${selectedIds.includes(m.id) ? ' sel' : ''}`}
         onContextMenu={(e) => {
           if (m.id <= 0) return;
           e.preventDefault();
@@ -2032,7 +2063,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         {m.content ? (
           <>
             <div
-              className={emojiOnly ? 'b emoji-only' : 'b'}
+              className={emojiOnly ? 'b emoji-only' : `b${botBubble}`}
               onClick={() => {
                 if (longPressFiredRef.current) {
                   longPressFiredRef.current = false;
@@ -2048,7 +2079,9 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                         {g}
                       </span>
                     ))
-                  : renderContent(m.content)}
+                  : isRobot
+                    ? <MarkdownBody text={m.content} />
+                    : renderContent(m.content)}
                 <span className="attlist">
                   {otherAtts.map((a) => (
                     <FileAttachment key={a.id} attachment={a} autoDownload={autoDownloadMedia} />
@@ -2099,26 +2132,104 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
             })}
           </span>
         ) : null}
-        {!mine && m.sender_username === 'robot' && !hasVoice ? (
-          <button
-            type="button"
-            className="speakbtn"
-            aria-label="Hear this message spoken"
-            title="Hear this message spoken"
-            onClick={async () => {
-              try {
-                await speakMessage(m.id);
-                onToast('Generating voice note…');
-              } catch {
-                onToast('Could not generate voice note.');
-              }
-            }}
-          >
-            <span className="spk-emoji" aria-hidden="true">🔊</span>
-            <span className="spk">Speak</span>
-          </button>
+        {isRobot && !hasVoice ? (
+          <div className="under">
+            <span className="t">
+              {isSeenBoundary ? <span className="seenword">Seen · </span> : null}
+              {bubbleTime}
+            </span>
+            <span className="tray">
+              <span className="vgroup" role="group" aria-label="Reply actions">
+                <button
+                  type="button"
+                  className={`vb l${speech.speakingId === m.id ? ' on' : ''}`}
+                  aria-pressed={speech.speakingId === m.id}
+                  aria-label={speech.speakingId === m.id ? 'Stop reading' : 'Read aloud'}
+                  onClick={() => {
+                    if (!speech.toggle(m.id, m.content)) onToast('Read aloud isn’t available in this browser');
+                  }}
+                >
+                  {speech.speakingId === m.id ? (
+                    <span className="eq" aria-hidden="true"><i /><i /><i /></span>
+                  ) : (
+                    <svg className="cr-i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M4 9.5h3l4.5-3.5v12L7 14.5H4z" />
+                      <path d="M15 9.5a3.5 3.5 0 010 5M17.8 7a7 7 0 010 10" />
+                    </svg>
+                  )}
+                  <span>{speech.speakingId === m.id ? 'Stop' : 'Listen'}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`vb r${copiedId === m.id ? ' done' : ''}`}
+                  aria-label={copiedId === m.id ? 'Copied' : 'Copy reply'}
+                  title="Copy reply"
+                  onClick={() => void copyMessageText(m)}
+                >
+                  {copiedId === m.id ? (
+                    <svg className="cr-i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M5 12.5l4.5 4.5L19 7.5" />
+                    </svg>
+                  ) : (
+                    <svg className="cr-i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="8" y="8" width="11" height="12" rx="3" />
+                      <path d="M16 8V6a2 2 0 00-2-2H7a2 2 0 00-2 2v9a2 2 0 002 2h1" />
+                    </svg>
+                  )}
+                </button>
+              </span>
+              <span className="hov">
+                {REACT_EMOJIS.map((e) => {
+                  const mineOn = m.reactions.some((r) => r.username === meUsername && r.emoji === e);
+                  return (
+                    <button
+                      key={e}
+                      type="button"
+                      className={`emo${mineOn ? ' on' : ''}`}
+                      aria-label={`React with ${e}`}
+                      aria-pressed={mineOn}
+                      onClick={() => toggleReaction(m, e)}
+                    >
+                      <span className="em" aria-hidden="true">{e}</span>
+                    </button>
+                  );
+                })}
+                {!mine ? (
+                  <>
+                    <button
+                      type="button"
+                      className="mini"
+                      aria-label="Hide for me"
+                      title="Hide for me"
+                      onClick={() => {
+                        void handleDeleteMessage(m, false);
+                      }}
+                    >
+                      <svg className="cr-i" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M4 7h16M10 7V5a1 1 0 011-1h4a1 1 0 011 1v2m3 0l-1 13a2 2 0 01-2 2H8a2 2 0 01-2-2L5 7M10 11v6M14 11v6" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      className="mini"
+                      aria-label="Report"
+                      title="Report"
+                      onClick={() => {
+                        setCtx({ x: 0, y: 0, id: m.id });
+                        setMenuConfirm(false);
+                      }}
+                    >
+                      <svg className="cr-i" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M4 4h16v3l-7 8v6l-2 1v-7L4 7V4z" />
+                      </svg>
+                    </button>
+                  </>
+                ) : null}
+              </span>
+            </span>
+          </div>
         ) : null}
-        {simpleText && (mine || !opts.groupStart) ? (
+        {simpleText && !isRobot && (mine || !opts.groupStart) ? (
           <div className="ttime">{isSeenBoundary ? <span className="seenword">Seen · </span> : null}{bubbleTime}</div>
         ) : null}
         {opts.groupStart && !mine ? (
@@ -2128,6 +2239,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                 name={m.sender_username}
                 imageUrl={m.sender_avatar_url}
                 className="sm"
+                online={m.sender_username === 'robot'}
                 onClick={() => onProfileClick?.(m.sender_username)}
               />
               <button
