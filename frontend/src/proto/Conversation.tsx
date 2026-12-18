@@ -2110,8 +2110,48 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                     <FileAttachment key={a.id} attachment={a} autoDownload={autoDownloadMedia} />
                   ))}
                 </span>
+                {isRobot && !hasVoice ? (
+                  <span className="acticons">
+                    <button
+                      type="button"
+                      className={`acticon${speech.speakingId === m.id ? ' on' : ''}`}
+                      aria-pressed={speech.speakingId === m.id}
+                      aria-label={speech.speakingId === m.id ? 'Stop reading' : 'Read aloud'}
+                      onClick={() => {
+                        if (!speech.toggle(m.id, m.content)) onToast('Read aloud isn’t available in this browser');
+                      }}
+                    >
+                      {speech.speakingId === m.id ? (
+                        <span className="eq" aria-hidden="true"><i /><i /><i /></span>
+                      ) : (
+                        <svg className="cr-i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M4 9.5h3l4.5-3.5v12L7 14.5H4z" />
+                          <path d="M15 9.5a3.5 3.5 0 010 5M17.8 7a7 7 0 010 10" />
+                        </svg>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className={`acticon${copiedId === m.id ? ' done' : ''}`}
+                      aria-label={copiedId === m.id ? 'Copied' : 'Copy reply'}
+                      title="Copy reply"
+                      onClick={() => void copyMessageText(m)}
+                    >
+                      {copiedId === m.id ? (
+                        <svg className="cr-i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M5 12.5l4.5 4.5L19 7.5" />
+                        </svg>
+                      ) : (
+                        <svg className="cr-i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                          <rect x="8" y="8" width="11" height="12" rx="3" />
+                          <path d="M16 8V6a2 2 0 00-2-2H7a2 2 0 00-2 2v9a2 2 0 002 2h1" />
+                        </svg>
+                      )}
+                    </button>
+                  </span>
+                ) : null}
               </span>
-              {bubbleClock ? <span className="btime">{isSeenBoundary ? <span className="seenword">Seen · </span> : null}{bubbleTime}</span> : null}
+              {(bubbleClock || isRobot) ? <span className="btime">{isSeenBoundary ? <span className="seenword">Seen · </span> : null}{bubbleTime}</span> : null}
             </div>
           </>
         ) : otherAtts.length > 0 ? (
@@ -2154,103 +2194,6 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
               );
             })}
           </span>
-        ) : null}
-        {isRobot && !hasVoice ? (
-          <div className="under">
-            <span className="t">
-              {isSeenBoundary ? <span className="seenword">Seen · </span> : null}
-              {bubbleTime}
-            </span>
-            <span className="tray">
-              <span className="vgroup" role="group" aria-label="Reply actions">
-                <button
-                  type="button"
-                  className={`vb l${speech.speakingId === m.id ? ' on' : ''}`}
-                  aria-pressed={speech.speakingId === m.id}
-                  aria-label={speech.speakingId === m.id ? 'Stop reading' : 'Read aloud'}
-                  onClick={() => {
-                    if (!speech.toggle(m.id, m.content)) onToast('Read aloud isn’t available in this browser');
-                  }}
-                >
-                  {speech.speakingId === m.id ? (
-                    <span className="eq" aria-hidden="true"><i /><i /><i /></span>
-                  ) : (
-                    <svg className="cr-i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M4 9.5h3l4.5-3.5v12L7 14.5H4z" />
-                      <path d="M15 9.5a3.5 3.5 0 010 5M17.8 7a7 7 0 010 10" />
-                    </svg>
-                  )}
-                  <span>{speech.speakingId === m.id ? 'Stop' : 'Listen'}</span>
-                </button>
-                <button
-                  type="button"
-                  className={`vb r${copiedId === m.id ? ' done' : ''}`}
-                  aria-label={copiedId === m.id ? 'Copied' : 'Copy reply'}
-                  title="Copy reply"
-                  onClick={() => void copyMessageText(m)}
-                >
-                  {copiedId === m.id ? (
-                    <svg className="cr-i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M5 12.5l4.5 4.5L19 7.5" />
-                    </svg>
-                  ) : (
-                    <svg className="cr-i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                      <rect x="8" y="8" width="11" height="12" rx="3" />
-                      <path d="M16 8V6a2 2 0 00-2-2H7a2 2 0 00-2 2v9a2 2 0 002 2h1" />
-                    </svg>
-                  )}
-                </button>
-              </span>
-              <span className="hov">
-                {REACT_EMOJIS.map((e) => {
-                  const mineOn = m.reactions.some((r) => r.username === meUsername && r.emoji === e);
-                  return (
-                    <button
-                      key={e}
-                      type="button"
-                      className={`emo${mineOn ? ' on' : ''}`}
-                      aria-label={`React with ${e}`}
-                      aria-pressed={mineOn}
-                      onClick={() => toggleReaction(m, e)}
-                    >
-                      <span className="em" aria-hidden="true">{e}</span>
-                    </button>
-                  );
-                })}
-                {!mine ? (
-                  <>
-                    <button
-                      type="button"
-                      className="mini"
-                      aria-label="Hide for me"
-                      title="Hide for me"
-                      onClick={() => {
-                        void handleDeleteMessage(m, false);
-                      }}
-                    >
-                      <svg className="cr-i" viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M4 7h16M10 7V5a1 1 0 011-1h4a1 1 0 011 1v2m3 0l-1 13a2 2 0 01-2 2H8a2 2 0 01-2-2L5 7M10 11v6M14 11v6" />
-                      </svg>
-                    </button>
-                    <button
-                      type="button"
-                      className="mini"
-                      aria-label="Report"
-                      title="Report"
-                      onClick={() => {
-                        setCtx({ x: 0, y: 0, id: m.id });
-                        setMenuConfirm(false);
-                      }}
-                    >
-                      <svg className="cr-i" viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M4 4h16v3l-7 8v6l-2 1v-7L4 7V4z" />
-                      </svg>
-                    </button>
-                  </>
-                ) : null}
-              </span>
-            </span>
-          </div>
         ) : null}
         {simpleText && !isRobot && (mine || !opts.groupStart) ? (
           <div className="ttime">{isSeenBoundary ? <span className="seenword">Seen · </span> : null}{bubbleTime}</div>

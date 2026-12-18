@@ -127,39 +127,21 @@ h1,h2,h3,.d{font-family:'Bricolage Grotesque',Figtree,sans-serif}
 .bot .b.md pre{background:rgba(255,255,255,.10);border-radius:14px;padding:12px 14px;overflow:auto}
 .bot .b.md pre code{padding:0;background:none}
 
-/* Under-message row: time on the left, actions in their own space so nothing covers a bubble */
-.under{display:flex;align-items:center;gap:8px;line-height:1;white-space:nowrap;min-height:30px;margin:0 2px;font-size:11.5px;color:var(--mu)}
-.under.mine{flex-direction:row-reverse}
-.under .e{color:var(--danger);font-size:12.5px}
-.tray{display:flex;align-items:center;gap:6px}
-.hov{display:flex;align-items:center;gap:1px;opacity:0;visibility:hidden;transition:opacity .15s}
-.message:hover .hov,.message:focus-within .hov,.message.open .hov{opacity:1;visibility:visible}
-.emo,.mini{min-width:28px;height:28px;border-radius:999px;display:grid;place-items:center;font-size:15px;line-height:1;color:var(--mu)}
-.emo:hover,.mini:hover{background:var(--hov);color:var(--tx)}
-.mini .cr-i{width:16px;height:16px}
+/* Robot act-icons: small speak + copy at the lower end of the bubble text, before the time */
+.bot .bbody{display:inline-flex;align-items:end;gap:8px;flex-wrap:wrap}
+.acticons{display:flex;align-items:center;gap:4px}
+.acticon{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;color:var(--mu);background:none;border:none;cursor:pointer;font-size:13px;line-height:1;transition:background .15s,color .15s}
+.acticon:hover{background:var(--hov);color:var(--tx)}
+.acticon.on{background:var(--acc);color:#221e1f}
+.acticon.on .eq i{background:#221e1f}
+[data-theme=dark] .acticon.on{color:#f1ecea}
+.acticon.done{color:#1d7a43}
+[data-theme=dark] .acticon.done{color:#6fd99a}
+.acticon .eq{display:flex;align-items:center;gap:2px;height:12px}
+.acticon .eq i{width:2px;height:12px;border-radius:1px;background:var(--acc);transform:scaleY(.4);animation:eq .8s ease-in-out infinite alternate}
+.acticon .eq i:nth-child(2){animation-delay:.15s}.acticon .eq i:nth-child(3){animation-delay:.3s}
 .cr-i{width:16px;height:16px;flex:none}
-
-/* Listen + Copy: one connected frosted, tinted group (Material 3 Expressive) */
-.vgroup{display:inline-flex;gap:2px;padding:3px;border-radius:999px;background:color-mix(in srgb,var(--acc) 16%,rgba(255,255,255,.55));-webkit-backdrop-filter:blur(14px) saturate(1.5);backdrop-filter:blur(14px) saturate(1.5);box-shadow:inset 0 0 0 1px rgba(255,255,255,.6)}
-[data-theme=dark] .vgroup{background:color-mix(in srgb,var(--acc) 22%,rgba(44,38,40,.6));box-shadow:inset 0 0 0 1px rgba(255,255,255,.09)}
-.vb{height:34px;display:inline-flex;align-items:center;justify-content:center;gap:7px;color:var(--tx);font-size:13px;font-weight:650;transition:border-radius .4s cubic-bezier(.34,1.56,.64,1),transform .4s cubic-bezier(.34,1.56,.64,1),background .2s}
-.vb .cr-i{width:18px;height:18px}
-.vb.l{padding:0 16px 0 13px;border-radius:999px 11px 11px 999px}
-.vb.l:only-child{border-radius:999px}
-.vb.r{width:40px;border-radius:11px 999px 999px 11px;padding:0}
-.vb:hover{background:color-mix(in srgb,var(--acc) 24%,transparent);border-radius:999px}
-.vb:active{transform:scale(.93)}
-.vb.on{background:var(--acc);color:#221e1f;border-radius:999px}
-.vb.on .eq i{background:#221e1f}
-.vb.done{color:#1d7a43}
-[data-theme=dark] .vb.done{color:#6fd99a}
-.eq{display:flex;align-items:center;gap:2px;height:16px}
-.eq i{width:3px;height:16px;border-radius:2px;background:var(--acc);transform:scaleY(.4);animation:eq .8s ease-in-out infinite alternate}
-.eq i:nth-child(2){animation-delay:.2s}.eq i:nth-child(3){animation-delay:.4s}
 @keyframes eq{to{transform:scaleY(1)}}
-
-/* Robot message: hover tray shows reactions + delete/report (non-bot only); vgroup is always visible for bots */
-.bot .under .tray{align-items:center}
 .rx{position:relative;display:inline-flex;align-items:center;gap:3px;background:var(--card);color:var(--tx);border:1px solid var(--ln);border-radius:99px;padding:2px 9px;font-size:13px;line-height:1.4;min-height:26px;box-shadow:0 1px 4px rgba(0,0,0,.18);cursor:pointer;transition:transform .15s,border-color .15s,background .15s}
 .rx:hover{transform:scale(1.07)}
 .rx:active{transform:scale(.94)}

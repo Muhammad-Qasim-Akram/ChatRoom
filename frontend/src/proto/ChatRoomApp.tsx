@@ -914,9 +914,9 @@ export default function ChatRoomApp() {
     profileDetails?.display_name || profileTarget?.display || profileTarget?.username || '';
   const shownProfileAvatar = profileDetails?.avatar_url || profileTarget?.avatar_url || null;
   const shownProfileOnline = profileDetails
-    ? profileDetails.is_online
+    ? profileTarget?.username === 'robot' || profileDetails.is_online
     : profileTarget
-      ? presence[profileTarget.username]
+      ? profileTarget.username === 'robot' || presence[profileTarget.username]
       : undefined;
   const profileContactData = profileTarget
     ? contacts.find((c) => c.username === profileTarget.username)

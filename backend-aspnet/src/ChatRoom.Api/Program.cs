@@ -467,8 +467,14 @@ if (!app.Environment.IsEnvironment("Testing"))
         };
         db.Users.Add(botUser);
         await db.SaveChangesAsync(default);
+    }
 
-        // Give the robot an online profile so it shows as online, not away.
+    // Give the robot an online profile so it shows as online, not away.
+    // Runs every startup (idempotent): creates the profile if missing, otherwise
+    // re-marks IsOnline=true so an existing robot user never shows as away.
+    var botProfile = await db.UserProfiles.FirstOrDefaultAsync(p => p.UserId == botUser.Id, default);
+    if (botProfile is null)
+    {
         db.UserProfiles.Add(new UserProfile
         {
             UserId = botUser.Id,
@@ -476,8 +482,13 @@ if (!app.Environment.IsEnvironment("Testing"))
             IsOnline = true,
             LastSeen = DateTime.UtcNow,
         });
-        await db.SaveChangesAsync(default);
     }
+    else
+    {
+        botProfile.IsOnline = true;
+        botProfile.LastSeen = DateTime.UtcNow;
+    }
+    await db.SaveChangesAsync(default);
 }
 
 // ---------------------------------------------------------------------------
