@@ -1815,6 +1815,13 @@ public class MessagesService : IMessagesService
         if (robotUser is null || message.SenderId != robotUser.Id)
             throw new ApiErrorException(StatusCodes.Status400BadRequest, "only robot messages can be spoken");
 
+        var roomSlug = await _db.Rooms.AsNoTracking()
+            .Where(r => r.Id == message.RoomId)
+            .Select(r => r.Slug)
+            .FirstOrDefaultAsync(ct);
+        if (string.IsNullOrEmpty(roomSlug))
+            throw new ApiErrorException(StatusCodes.Status404NotFound, "room not found");
+
         // Check if already has a voice attachment
         var existingVoice = await _db.MessageAttachments
             .Where(a => a.MessageId == messageId && a.Kind == AttachmentKind.Voice)
@@ -1843,22 +1850,40 @@ public class MessagesService : IMessagesService
         if (audioBytes is null || audioBytes.Length == 0)
             return (StatusCodes.Status502BadGateway, new { message = "tts unavailable" });
 
-        var key = $"robot-tts/{messageId}.wav";
-        await _storage.PutObjectAsync(key, audioBytes, "audio/wav", ct);
-
-        var stored = new StoredFile
+        string sha256;
+        using (var sha = System.Security.Cryptography.SHA256.Create())
         {
-            Sha256 = "",
-            Size = audioBytes.Length,
-            DetectedMime = "audio/wav",
-            StorageKey = key,
-            Status = StoredFileStatus.Verified,
-            RefCount = 1,
-            ZeroSince = null,
-            CreatedAt = DateTime.UtcNow,
-        };
-        _db.StoredFiles.Add(stored);
-        await _db.SaveChangesAsync(ct);
+            sha256 = Convert.ToHexString(sha.ComputeHash(audioBytes));
+        }
+
+        // Reuse an identical verified StoredFile if one already exists (dedupe).
+        var existingFile = await _db.StoredFiles.AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Sha256 == sha256 && s.Size == audioBytes.Length && s.Status == StoredFileStatus.Verified, ct);
+
+        StoredFile stored;
+        if (existingFile is not null)
+        {
+            stored = existingFile;
+        }
+        else
+        {
+            var key = $"robot-tts/{messageId}.wav";
+            await _storage.PutObjectAsync(key, audioBytes, "audio/wav", ct);
+
+            stored = new StoredFile
+            {
+                Sha256 = sha256,
+                Size = audioBytes.Length,
+                DetectedMime = "audio/wav",
+                StorageKey = key,
+                Status = StoredFileStatus.Verified,
+                RefCount = 1,
+                ZeroSince = null,
+                CreatedAt = DateTime.UtcNow,
+            };
+            _db.StoredFiles.Add(stored);
+            await _db.SaveChangesAsync(ct);
+        }
 
         var att = new MessageAttachment
         {
@@ -1882,7 +1907,7 @@ public class MessagesService : IMessagesService
         };
 
         // Broadcast voice_ready so all clients can add the attachment
-        await _manager.BroadcastAsync($"chat_{message.Room.Slug}",
+        await _manager.BroadcastAsync($"chat_{roomSlug}",
             System.Text.Json.JsonSerializer.Serialize(new { type = "voice_ready", message_id = messageId, attachment = attachmentDto },
                 new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.SnakeCaseLower }), ct);
 
