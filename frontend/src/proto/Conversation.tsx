@@ -2103,7 +2103,8 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           <button
             type="button"
             className="speakbtn"
-            aria-label="Generate voice note for this message"
+            aria-label="Hear this message spoken"
+            title="Hear this message spoken"
             onClick={async () => {
               try {
                 await speakMessage(m.id);
@@ -2113,9 +2114,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
               }
             }}
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true" width="16" height="16">
-              <path d="M15.5 5c-1.2 0-2.3.5-3 1.3V3c0-.6-.5-1-1-1s-1 .5-1 1v3.3c-.7-.8-1.8-1.3-3-1.3C7 5 5 7 5 9.5S7 14 9.5 14c1.6 0 2.7-.8 3.3-2h1.7c.2 1.2.8 2.2 1.7 3v4.5l4.5-2.7V9.5c0-2.5-2-4.5-4.5-4.5zM13 9.5c0-.8.7-1.5 1.5-1.5S16 8.7 16 9.5v2.5c0 .8-.7 1.5-1.5 1.5S13 12.8 13 12v-2.5z" />
-            </svg>
+            <span className="spk-emoji" aria-hidden="true">🔊</span>
             <span className="spk">Speak</span>
           </button>
         ) : null}

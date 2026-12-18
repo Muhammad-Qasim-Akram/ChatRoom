@@ -25,7 +25,7 @@ public class RobotService : IRobotService
         _logger = logger;
     }
 
-    public async Task<string?> GetResponseAsync(long userId, string userMessage, CancellationToken ct)
+    public async Task<string?> GetResponseAsync(long userId, string userMessage, IReadOnlyList<string> imageUrls, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(_groq.ApiKey)) return null;
 
@@ -51,13 +51,24 @@ public class RobotService : IRobotService
             .ToListAsync(ct);
 
         var systemPrompt = BuildSystemPrompt(user, contacts);
+
+        // Build multimodal user content: text + images
+        var userContentParts = new List<object>();
+        if (!string.IsNullOrWhiteSpace(userMessage))
+            userContentParts.Add(new { type = "text", text = userMessage });
+        foreach (var url in imageUrls)
+            userContentParts.Add(new { type = "image_url", image_url = new { url } });
+
+        var hasImages = imageUrls.Count > 0;
+        var userContent = hasImages ? (object)userContentParts : userMessage;
+
         var payload = new
         {
             model = _groq.Model,
-            messages = new[]
+            messages = new object[]
             {
-                new { role = "system", content = systemPrompt },
-                new { role = "user", content = userMessage },
+                new { role = "system", content = (object)systemPrompt },
+                new { role = "user", content = userContent },
             },
             temperature = 0.7,
             max_tokens = 1000,
@@ -156,9 +167,18 @@ if (root.TryGetProperty("choices", out var choices) && choices.ValueKind == Json
         sb.Append("- Emoji reactions, read receipts, message editing/deletion, typing indicators.\n");
         sb.Append("- File attachments with previews, download, and optional client-side compression.\n");
         sb.Append("- Voice notes recording and playback with waveform.\n");
+        sb.Append("- Image attachments with vision understanding (I can see and describe images you send).\n");
         sb.Append("- 1:1 and group voice/video calls via LiveKit.\n");
         sb.Append("- Blocks, reports, user search, notifications with unread counts.\n");
         sb.Append("- Light/dark/system themes, read-receipt and auto-download media settings.\n\n");
+        sb.Append("=== VOICE / AUDIO CAPABILITY ===\n");
+        sb.Append("- You CAN speak and generate audio voice notes. When the user sends you a voice note, or asks you to \"answer in audio\", \"speak\", or \"talk back\", reply with a voice note only (no text).\n");
+        sb.Append("- For normal text messages, reply with text only (the user can tap Speak to hear your voice).\n");
+        sb.Append("- Keep spoken answers concise and natural-sounding since they will be read aloud.\n\n");
+        sb.Append("=== VISION / IMAGE CAPABILITY ===\n");
+        sb.Append("- You CAN see and understand images. When the user sends you an image (with or without a caption), describe what you see, answer questions about it, OCR text if present, and be helpful.\n");
+        sb.Append("- If the image contains text, you can read and transcribe it.\n");
+        sb.Append("- Keep image descriptions concise but accurate.\n\n");
         sb.Append("Only use the user's contact info and profile above when answering. Never invent contacts or rooms. ");
         sb.Append("Reply in the same language as the user's message.");
 

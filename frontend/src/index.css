@@ -122,10 +122,11 @@ h1,h2,h3,.d{font-family:'Bricolage Grotesque',Figtree,sans-serif}
 .rbar button{font-size:17px;line-height:1.2;padding:4px 6px;border-radius:50%;transition:transform .12s,background .12s}
 .rbar button:hover{transform:scale(1.28);background:var(--hov)}
 .rbar button.on{background:color-mix(in srgb,var(--acc) 28%,transparent)}
-.speakbtn{display:inline-flex;align-items:center;gap:4px;background:var(--card);color:var(--tx);border:1px solid var(--ln);border-radius:99px;padding:2px 10px;font-size:12px;line-height:1.4;min-height:26px;box-shadow:0 1px 4px rgba(0,0,0,.18);cursor:pointer;transition:transform .15s,border-color .15s,background .15s;margin:0 10px 6px}
+.speakbtn{display:inline-flex;align-items:center;gap:5px;background:var(--card);color:var(--tx);border:1px solid var(--ln);border-radius:99px;padding:2px 10px;font-size:12px;line-height:1.4;min-height:26px;box-shadow:0 1px 4px rgba(0,0,0,.18);cursor:pointer;transition:transform .15s,border-color .15s,background .15s;margin:0 10px 6px}
 .speakbtn:hover{transform:scale(1.05);background:var(--hov);border-color:var(--acc)}
 .speakbtn:active{transform:scale(.95)}
-.speakbtn .spk{font-weight:600}
+.speakbtn .spk-emoji{font-size:14px;line-height:1}
+.speakbtn .spk{font-weight:600;font-size:12px}
 .ctxmenu{position:fixed;z-index:60;width:min(248px,calc(100vw - 16px));background:var(--card);color:var(--tx);border-radius:22px;padding:8px;box-shadow:0 12px 32px rgba(0,0,0,.32),0 2px 8px rgba(0,0,0,.2);animation:ctxin .18s cubic-bezier(.2,.9,.3,1.2)}
 @keyframes ctxin{from{opacity:0;transform:scale(.92) translateY(4px)}}
 .ctxreact{display:flex;gap:2px;padding:4px 6px 8px}

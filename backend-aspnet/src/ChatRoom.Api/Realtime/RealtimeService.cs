@@ -4,9 +4,11 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
+using ChatRoom.Api.Files;
 using ChatRoom.Api.Services;
 using ChatRoom.Api.Storage;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace ChatRoom.Api.Realtime;
@@ -44,6 +46,8 @@ public class RealtimeService : IRealtimeService
     private readonly IRoomConnectionManager _manager;
     private readonly IUserConnectionManager _userConnections;
     private readonly IRobotService _robot;
+    private readonly IFileStorage _storage;
+    private readonly ILogger<RealtimeService> _logger;
     private readonly int _maxFilesPerMessage;
     private readonly MessagesOptions _messagesOptions;
     private readonly ReactionsOptions _reactionsOptions;
@@ -67,6 +71,8 @@ public class RealtimeService : IRealtimeService
         IRoomConnectionManager manager,
         IUserConnectionManager userConnections,
         IOptions<StorageOptions> storage,
+        IFileStorage fileStorage,
+        ILogger<RealtimeService> logger,
         IRobotService robot,
         IOptions<MessagesOptions>? messagesOptions = null,
         IOptions<ReactionsOptions>? reactionsOptions = null,
@@ -78,6 +84,8 @@ public class RealtimeService : IRealtimeService
         _manager = manager;
         _userConnections = userConnections;
         _robot = robot;
+        _storage = fileStorage;
+        _logger = logger;
         _maxFilesPerMessage = storage.Value.Limits.MaxFilesPerMessage;
         _messagesOptions = messagesOptions?.Value ?? new MessagesOptions();
         _reactionsOptions = reactionsOptions?.Value ?? new ReactionsOptions();
@@ -315,6 +323,8 @@ public class RealtimeService : IRealtimeService
         // ---------------------------- Robot response ----------------------------
         // If this is the user's Robot direct room and the sender is not the bot,
         // generate a Groq response and broadcast it as a bot message.
+        // Voice-only responses: user sent a voice note, or asked to "answer in audio"/"speak"/"voice note".
+        // Vision: user sent images; presign them inline and pass to Groq.
         if (user.Username != "robot")
         {
             var botUserId = await _db.RoomMembers.AsNoTracking()
@@ -323,14 +333,40 @@ public class RealtimeService : IRealtimeService
                 .FirstOrDefaultAsync(ct);
             if (botUserId is { } botId && botId > 0)
             {
-                var botReply = await _robot.GetResponseAsync(user.Id, content, ct);
+                var userSentVoice = resolved.Any(r => r.Kind == AttachmentKind.Voice);
+                var wantsAudio = !string.IsNullOrWhiteSpace(content) &&
+                    (content.Contains("answer in audio", StringComparison.OrdinalIgnoreCase) ||
+                     content.Contains("answer in voice", StringComparison.OrdinalIgnoreCase) ||
+                     content.Contains("speak", StringComparison.OrdinalIgnoreCase) ||
+                     content.Contains("voice note", StringComparison.OrdinalIgnoreCase) ||
+                     content.Contains("talk back", StringComparison.OrdinalIgnoreCase));
+                var voiceOnly = userSentVoice || wantsAudio;
+
+                // Presign image attachments inline so Groq can fetch them.
+                var imageUrls = new List<string>();
+                foreach (var r in resolved.Where(r => r.Kind == AttachmentKind.Image).Take(3))
+                {
+                    try
+                    {
+                        var presigned = await _storage.PresignInlineAsync(r.File.StorageKey, r.File.DetectedMime, ct);
+                        if (!string.IsNullOrWhiteSpace(presigned.Url))
+                            imageUrls.Add(presigned.Url);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Failed to presign image {StorageKey} for robot vision", r.File.StorageKey);
+                    }
+                }
+
+                var botReply = await _robot.GetResponseAsync(user.Id, content, imageUrls, ct);
                 if (!string.IsNullOrWhiteSpace(botReply))
                 {
+                    var replyText = botReply.Trim();
                     var botMsg = new Message
                     {
                         RoomId = room.Id,
                         SenderId = botId,
-                        Content = botReply.Trim(),
+                        Content = voiceOnly ? "" : replyText,
                         Timestamp = DateTime.UtcNow,
                     };
                     _db.Messages.Add(botMsg);
@@ -344,16 +380,88 @@ public class RealtimeService : IRealtimeService
                     await _db.SaveChangesAsync(ct);
 
                     var botUser = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == botId, ct);
+
+                    List<object> botAttachments = new();
+                    if (voiceOnly)
+                    {
+                        // Generate TTS voice note for the bot reply
+                        try
+                        {
+                            var audioBytes = await _robot.GetSpeechAsync(replyText, ct);
+                            if (audioBytes is { Length: > 0 })
+                            {
+                                var sha256 = "";
+                                using (var sha = System.Security.Cryptography.SHA256.Create())
+                                {
+                                    sha256 = Convert.ToHexString(sha.ComputeHash(audioBytes));
+                                }
+
+                                var existingFile = await _db.StoredFiles.AsNoTracking()
+                                    .FirstOrDefaultAsync(s => s.Sha256 == sha256 && s.Size == audioBytes.Length && s.Status == StoredFileStatus.Verified, ct);
+
+                                StoredFile stored;
+                                if (existingFile is not null)
+                                {
+                                    stored = existingFile;
+                                }
+                                else
+                                {
+                                    var key = $"robot-tts/{botMsg.Id}.wav";
+                                    await _storage.PutObjectAsync(key, audioBytes, "audio/wav", ct);
+
+                                    stored = new StoredFile
+                                    {
+                                        Sha256 = sha256,
+                                        Size = audioBytes.Length,
+                                        DetectedMime = "audio/wav",
+                                        StorageKey = key,
+                                        Status = StoredFileStatus.Verified,
+                                        RefCount = 1,
+                                        ZeroSince = null,
+                                        CreatedAt = DateTime.UtcNow,
+                                    };
+                                    _db.StoredFiles.Add(stored);
+                                    await _db.SaveChangesAsync(ct);
+                                }
+
+                                var att = new MessageAttachment
+                                {
+                                    MessageId = botMsg.Id,
+                                    FileId = stored.Id,
+                                    OriginalName = "robot_reply.wav",
+                                    Kind = AttachmentKind.Voice,
+                                    Meta = null,
+                                };
+                                _db.MessageAttachments.Add(att);
+                                await _db.SaveChangesAsync(ct);
+
+                                botAttachments.Add(new
+                                {
+                                    id = att.Id,
+                                    name = att.OriginalName,
+                                    size = stored.Size,
+                                    mime = stored.DetectedMime,
+                                    kind = "voice",
+                                    meta = (object?)null,
+                                });
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogWarning(ex, "Robot voice response TTS failed for message {MessageId}", botMsg.Id);
+                        }
+                    }
+
                     await _manager.BroadcastAsync($"chat_{room.Slug}", JsonSerializer.Serialize(new
                     {
                         type = "message",
                         message_id = botMsg.Id,
-                        message = botMsg.Content,
+                        message = voiceOnly ? "" : replyText,
                         username = "robot",
                         avatar_url = botUser is not null ? AvatarUrls.Of(botUser) : "",
                         timestamp = FormatTimestamp(botMsg.Timestamp),
                         client_message_id = (string?)null,
-                        attachments = new List<object>(),
+                        attachments = botAttachments,
                     }, JsonOpts), ct);
                 }
             }
