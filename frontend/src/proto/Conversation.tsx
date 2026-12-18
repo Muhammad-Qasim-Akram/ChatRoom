@@ -133,6 +133,8 @@ interface ConversationProps {
   onReadUpTo: (slug: string, upToId: number) => void;
   onProfileClick?: (username: string) => void;
   autoDownloadMedia?: boolean;
+  blockedUsers?: string[];
+  peerUsername?: string | null;
 }
 
 function fmtTime(ts: string): string {
@@ -904,8 +906,9 @@ function FileAttachment({ attachment, autoDownload = true }: { attachment: VMAtt
   );
 }
 
-export default function Conversation({ slug, roomId, roomName, meUsername, onToast, onReadUpTo, onProfileClick, autoDownloadMedia = true }: ConversationProps) {
+export default function Conversation({ slug, roomId, roomName, meUsername, onToast, onReadUpTo, onProfileClick, autoDownloadMedia = true, blockedUsers = [], peerUsername = null }: ConversationProps) {
   const { accessToken } = useAuth();
+  const [remoteBlocked, setRemoteBlocked] = useState(false);
   const [messages, setMessages] = useState<VM[]>([]);
   const [loading, setLoading] = useState(true);
   const [input, setInput] = useState('');
@@ -930,6 +933,15 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   const longPressFiredRef = useRef(false);
   const speech = useSpeech();
   const [copiedId, setCopiedId] = useState<number | null>(null);
+  // Blocking is enforced "either way" server-side. We know who *I* blocked from
+  // blockedUsers; if a send is rejected with `cannot_send` the pair is blocked
+  // (possibly they blocked me), so we surface a read-only state either way.
+  const blockedByMe = !!peerUsername && blockedUsers.includes(peerUsername);
+  const contactBlocked = blockedByMe || remoteBlocked;
+
+  useEffect(() => {
+    setRemoteBlocked(false);
+  }, [slug, roomId]);
 
   const msgsRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -1136,19 +1148,30 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         );
       } else if (type === 'message_error') {
         const clientId = typeof data.client_message_id === 'string' ? data.client_message_id : undefined;
-        if (clientId) {
+        if (data.code === 'cannot_send') {
+          setRemoteBlocked(true);
+          if (clientId) {
+            const failed = sentAttachmentsRef.current[clientId];
+            if (failed) {
+              setPending((prev) => [...failed, ...prev]);
+              delete sentAttachmentsRef.current[clientId];
+            }
+            setMessages((prev) => prev.filter((m) => m.clientId !== clientId));
+          }
+          onToast("You can't message this contact — they're blocked (or you blocked them).");
+        } else if (clientId) {
           const failed = sentAttachmentsRef.current[clientId];
           if (failed) {
             setPending((prev) => [...failed, ...prev]);
             delete sentAttachmentsRef.current[clientId];
           }
           setMessages((prev) => prev.filter((m) => m.clientId !== clientId));
+          onToast(
+            data.code === 'too_many_attachments'
+              ? 'Too many files in one message.'
+              : 'One or more attached files are no longer available. Please attach them again.'
+          );
         }
-        onToast(
-          data.code === 'too_many_attachments'
-            ? 'Too many files in one message.'
-            : 'One or more attached files are no longer available. Please attach them again.'
-        );
       }
     };
     ws.onerror = () => {
@@ -2386,8 +2409,21 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           </>
         )}
       </div>
+      {contactBlocked ? (
+        <div className="blockedbar" role="status">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 7.5v6M12 16.2v.1" />
+          </svg>
+          <span>
+            {blockedByMe
+              ? `You blocked ${peerUsername}. You can’t send or receive messages with them.`
+              : "You can’t send or receive messages with this contact — one of you has blocked the other."}
+          </span>
+        </div>
+      ) : null}
       <form
-        className="comp"
+        className={`comp${contactBlocked ? ' blocked' : ''}`}
         id="form"
         ref={compRef}
         onPaste={(e) => {
@@ -2399,6 +2435,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         }}
         onSubmit={(e) => {
           e.preventDefault();
+          if (contactBlocked) return;
           void sendMessage();
         }}
       >
@@ -2567,16 +2604,19 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
             <textarea
               id="inp"
               ref={taRef}
-              placeholder="Type your message…"
+              placeholder={contactBlocked ? 'You can’t message this contact' : 'Type your message…'}
               aria-label="Message"
               autoComplete="off"
               rows={1}
               value={input}
+              readOnly={contactBlocked}
               onChange={(e) => {
+                if (contactBlocked) return;
                 handleInput(e.target.value);
                 growTextarea(e.currentTarget);
               }}
               onKeyDown={(e) => {
+                if (contactBlocked) return;
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   e.currentTarget.form?.requestSubmit();
@@ -2587,14 +2627,14 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
               type="button"
               className="ib"
               aria-label="Record voice note"
-              disabled={sendingVoice}
+              disabled={sendingVoice || contactBlocked}
               onClick={() => void startRecording()}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M12 2a3 3 0 013 3v6a3 3 0 01-6 0V5a3 3 0 013-3zM5 11a7 7 0 0014 0M12 18v3" />
               </svg>
             </button>
-            <button className="send" aria-label="Send message" type="submit" disabled={!canSend}>
+            <button className="send" aria-label="Send message" type="submit" disabled={!canSend || contactBlocked}>
               <svg className="ico" viewBox="0 0 24 24">
                 <path d="M21 3L10 14M21 3l-7 18-4-7-7-4z" />
               </svg>

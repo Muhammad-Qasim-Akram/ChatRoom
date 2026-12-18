@@ -1445,6 +1445,8 @@ export default function ChatRoomApp() {
           onReadUpTo={onReadUpTo}
           onProfileClick={(u) => openProfile(u)}
           autoDownloadMedia={userSettings?.auto_download_media !== false}
+          blockedUsers={blockedUsers}
+          peerUsername={isDirect && headerPeer ? headerPeer.username : null}
         />
       </section>
 
@@ -1669,6 +1671,15 @@ export default function ChatRoomApp() {
               </button>
             </div>
             {profileDetails?.bio ? <p style={{ marginTop: 12 }}>{profileDetails.bio}</p> : null}
+            {isBlockedProfile ? (
+              <div className="blockedbar" role="status" style={{ marginTop: 12, marginBottom: 4 }}>
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M12 7.5v6M12 16.2v.1" />
+                </svg>
+                <span>You blocked this contact. They can’t send you messages or invites, and you can’t message them.</span>
+              </div>
+            ) : null}
             {profileMember ? (
               <div className="psec">
                 <h3>In this room</h3>

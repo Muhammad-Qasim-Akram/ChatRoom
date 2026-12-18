@@ -249,6 +249,12 @@ h1,h2,h3,.d{font-family:'Bricolage Grotesque',Figtree,sans-serif}
 .typing i:nth-child(2){animation-delay:.15s}.typing i:nth-child(3){animation-delay:.3s}
 @keyframes ty{40%{transform:translateY(-5px)}}
 .comp{display:flex;gap:10px;padding:10px 16px 16px;align-items:flex-end}
+.comp.blocked{opacity:.75}
+.comp.blocked textarea{cursor:not-allowed}
+.comp.blocked .send,.comp.blocked .ib{visibility:hidden;pointer-events:none}
+.blockedbar{display:flex;align-items:center;gap:10px;margin:0 24px 10px;padding:12px 16px;border-radius:16px;background:color-mix(in srgb,var(--danger) 14%,transparent);border:1px solid color-mix(in srgb,var(--danger) 45%,transparent);color:var(--tx);font-size:14px;line-height:1.4}
+.blockedbar svg{width:20px;height:20px;flex:none;fill:none;stroke:var(--danger);stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.blockedbar span{min-width:0}
 .compbox{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;background:var(--card);border:1px solid var(--ln);border-radius:26px;padding:4px 10px;transition:border-color .2s,box-shadow .2s}
 .compbox:focus-within{border-color:var(--acc);box-shadow:0 0 0 3px color-mix(in srgb,var(--acc) 22%,transparent)}
 .comprow{display:flex;align-items:flex-end;gap:8px}
