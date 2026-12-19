@@ -1,6 +1,6 @@
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 import { API_BASE, refreshAccessToken } from '../auth/session';
-import { tokenStore } from '../auth/tokenStore';
+import { tokenStore } from '../auth/TokenStore';
 
 const api: AxiosInstance = axios.create({ baseURL: API_BASE });
 

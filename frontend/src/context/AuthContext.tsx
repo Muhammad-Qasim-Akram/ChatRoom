@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { getProfile, logoutUser } from '../api/auth';
-import { tokenStore } from '../auth/tokenStore';
+import { tokenStore } from '../auth/TokenStore';
 import { jwtExpiresAt, refreshAccessToken } from '../auth/session';
 import type { UserResponse } from '../types';
 

@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { useAuth } from './AuthContext';
-import { tokenStore } from '../auth/tokenStore';
+import { tokenStore } from '../auth/TokenStore';
 import { refreshAccessToken } from '../auth/session';
 import { assertNever } from '../types';
 import type { CallStatus, CallType, UserServerFrame } from '../types';
