@@ -917,18 +917,18 @@ function FileAttachment({ attachment, autoDownload = true }: { attachment: VMAtt
   );
 }
 
-function TranslateButton({ tr, onCycle }: { tr: TranslationVM | undefined; onCycle: () => void }) {
+function TranslateButton({ tr, onOpen }: { tr: TranslationVM | undefined; onOpen: (e: React.MouseEvent<HTMLButtonElement>) => void }) {
   const loading = tr?.loading ?? null;
   const active = tr?.lang ?? null;
   return (
     <button
       type="button"
       className={`acticon${active ? ' on' : ''}`}
-      aria-label={active ? `Translate: ${TRANSLATE_LABELS[active]}. Click for the next language.` : 'Translate reply'}
-      title={active ? `Translate: ${TRANSLATE_LABELS[active]} (click for next)` : 'Translate reply'}
+      aria-label={active ? `Translate: ${TRANSLATE_LABELS[active]}` : 'Translate reply'}
+      title={active ? `Translate: ${TRANSLATE_LABELS[active]}` : 'Translate reply'}
       onClick={(e) => {
         e.stopPropagation();
-        onCycle();
+        onOpen(e);
       }}
     >
       {loading ? (
@@ -1026,6 +1026,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     setMessages([]);
     setUploads([]);
     setTranslations({});
+    setTmenu(null);
     setPickerOpen(false);
     previewUrlRef.current.forEach((url) => URL.revokeObjectURL(url));
     previewUrlRef.current.clear();
@@ -1976,38 +1977,41 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     }
   };
 
-  // Single translate button: cycles original -> Urdu -> Hindi -> Punjabi -> original.
-  // Translation is fetched on demand and cached per message per language.
-  const cycleTranslate = async (m: VM) => {
-    const cur = translations[m.id];
-    const curLang = cur?.lang ?? null;
-    const idx = curLang ? TRANSLATE_LANGS.indexOf(curLang) : -1;
-    const next: TranslateLang | null = idx === TRANSLATE_LANGS.length - 1 ? null : TRANSLATE_LANGS[idx + 1];
+  // Translate dropdown: pick Urdu / Hindi / Punjabi to show that translation inline.
+  // Translations are fetched on demand and cached per message per language.
+  const [tmenu, setTmenu] = useState<{ x: number; y: number; id: number } | null>(null);
 
-    if (next === null) {
-      setTranslations((prev) => {
-        const copy = { ...prev };
-        delete copy[m.id];
-        return copy;
-      });
+  const openTranslateMenu = (m: VM, e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (tmenu?.id === m.id) {
+      setTmenu(null);
       return;
     }
+    const el = e.currentTarget;
+    const r = el.getBoundingClientRect();
+    const width = 176;
+    const x = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+    const dropBelow = r.bottom + 6 < window.innerHeight - 160;
+    const y = dropBelow ? r.bottom + 6 : Math.max(8, r.top - 160);
+    setTmenu({ x, y, id: m.id });
+  };
 
+  const pickTranslation = async (m: VM, lang: TranslateLang) => {
+    setTmenu(null);
     setTranslations((prev) => {
       const cur2 = prev[m.id];
-      if (cur2?.texts[next]) {
-        return { ...prev, [m.id]: { ...cur2, lang: next, loading: null, error: null } };
+      if (cur2?.texts[lang]) {
+        return { ...prev, [m.id]: { ...cur2, lang, loading: null, error: null } };
       }
-      return { ...prev, [m.id]: { texts: cur2?.texts ?? {}, lang: next, loading: next, error: null } };
+      return { ...prev, [m.id]: { texts: cur2?.texts ?? {}, lang, loading: lang, error: null } };
     });
-
     try {
-      const res = await translateMessage(m.id, next);
+      const res = await translateMessage(m.id, lang);
       setTranslations((prev) => ({
         ...prev,
         [m.id]: {
-          texts: { ...(prev[m.id]?.texts ?? {}), [next]: res.data.text },
-          lang: next,
+          texts: { ...(prev[m.id]?.texts ?? {}), [lang]: res.data.text },
+          lang,
           loading: null,
           error: null,
         },
@@ -2027,8 +2031,11 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   };
 
   useEffect(() => {
-    if (!ctx && !selectionMode) return;
+    if (!ctx && !selectionMode && !tmenu) return;
     const onDown = (e: PointerEvent) => {
+      if (tmenu && !(e.target as HTMLElement | null)?.closest('.tdrop')) {
+        setTmenu(null);
+      }
       if (ctx && !(e.target as HTMLElement | null)?.closest('.ctxmenu')) {
         setCtx(null);
         setMenuConfirm(false);
@@ -2036,6 +2043,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      if (tmenu) setTmenu(null);
       if (ctx) {
         setCtx(null);
         setMenuConfirm(false);
@@ -2049,7 +2057,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       window.removeEventListener('pointerdown', onDown);
       window.removeEventListener('keydown', onKey);
     };
-  }, [ctx, selectionMode]);
+  }, [ctx, selectionMode, tmenu]);
 
   const loadOlder = async () => {
     const el = msgsRef.current;
@@ -2178,12 +2186,16 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           <>
             <div
               className={emojiOnly ? 'b emoji-only' : `b${botBubble}`}
-              onClick={() => {
+              onClick={(e) => {
+                if ((e.target as HTMLElement | null)?.closest('.acticon-tray')) return;
                 if (longPressFiredRef.current) {
                   longPressFiredRef.current = false;
                   return;
                 }
                 toggleReaction(m);
+              }}
+              onPointerDown={(e) => {
+                if ((e.target as HTMLElement | null)?.closest('.acticon-tray')) e.stopPropagation();
               }}
             >
               <span className="bbody">
@@ -2202,13 +2214,18 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                   ))}
                 </span>
                 {isRobot && !hasVoice ? (
-                  <span className="acticons">
+                  <span
+                  className="acticon-tray"
+                  onClick={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
                     <button
                       type="button"
                       className={`acticon${speech.speakingId === m.id ? ' on' : ''}`}
                       aria-pressed={speech.speakingId === m.id}
                       aria-label={speech.speakingId === m.id ? 'Stop reading' : 'Read aloud'}
-                      onClick={() => {
+                      onClick={(e) => {
+                        e.stopPropagation();
                         if (!speech.toggle(m.id, m.content)) onToast('Read aloud isn’t available in this browser');
                       }}
                     >
@@ -2221,42 +2238,39 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                         </svg>
                       )}
                     </button>
-                    <TranslateButton tr={translations[m.id]} onCycle={() => void cycleTranslate(m)} />
+                    <TranslateButton tr={translations[m.id]} onOpen={(e) => openTranslateMenu(m, e)} />
                     <button
                       type="button"
-                      className={`acticon${copiedId === m.id ? ' done' : ''}`}
+                      className="acticon"
                       aria-label={copiedId === m.id ? 'Copied' : 'Copy reply'}
                       title="Copy reply"
-                      onClick={() => void copyMessageText(m)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void copyMessageText(m);
+                      }}
                     >
-                      {copiedId === m.id ? (
-                        <svg className="cr-i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M5 12.5l4.5 4.5L19 7.5" />
-                        </svg>
-                      ) : (
-                        <svg className="cr-i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                          <rect x="8" y="8" width="11" height="12" rx="3" />
-                          <path d="M16 8V6a2 2 0 00-2-2H7a2 2 0 00-2 2v9a2 2 0 002 2h1" />
-                        </svg>
-                      )}
+                      <svg className="cr-i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="8" y="8" width="11" height="12" rx="3" />
+                        <path d="M16 8V6a2 2 0 00-2-2H7a2 2 0 00-2 2v9a2 2 0 002 2h1" />
+                      </svg>
                     </button>
                   </span>
                 ) : null}
               </span>
               {(bubbleClock || isRobot) ? <span className="btime">{isSeenBoundary ? <span className="seenword">Seen · </span> : null}{bubbleTime}</span> : null}
-              {tr && tr.lang && transText ? (
-                <div className="transblock" onClick={(e) => e.stopPropagation()}>
-                  <span className="translang">{TRANSLATE_LABELS[tr.lang]}</span>
-                  {tr.loading ? (
-                    <span className="transloading"><span className="eq"><i /><i /><i /></span> Translating…</span>
-                  ) : tr.error ? (
-                    <span className="transerr">{tr.error}</span>
-                  ) : (
-                    <MarkdownBody text={transText} />
-                  )}
-                </div>
-              ) : null}
             </div>
+            {tr && tr.lang ? (
+              <div className="transblock" onClick={(e) => e.stopPropagation()}>
+                <span className="translang">Translation to {TRANSLATE_LABELS[tr.lang]}</span>
+                {tr.loading ? (
+                  <span className="transloading"><span className="eq"><i /><i /><i /></span> Translating…</span>
+                ) : transText ? (
+                  <MarkdownBody text={transText} />
+                ) : tr.error ? (
+                  <span className="transerr">{tr.error}</span>
+                ) : null}
+              </div>
+            ) : null}
           </>
         ) : otherAtts.length > 0 ? (
           <div className="b">
@@ -2690,6 +2704,35 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         )}
         </div>
       </form>
+      {tmenu && messages.some((m) => m.id === tmenu.id) ? (
+        <div
+          className="tdrop"
+          style={{ left: tmenu.x, top: tmenu.y }}
+          role="menu"
+          aria-label="Translate reply"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <p className="tdrop-q">Translate reply</p>
+          {TRANSLATE_LANGS.map((lang) => {
+            const active = translations[tmenu.id]?.lang === lang;
+            return (
+              <button
+                key={lang}
+                type="button"
+                role="menuitemradio"
+                aria-checked={active}
+                className="ctxitem"
+                onClick={() => {
+                  const tm = messages.find((m) => m.id === tmenu.id);
+                  if (tm) void pickTranslation(tm, lang);
+                }}
+              >
+                <span>{TRANSLATE_LABELS[lang]}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
       {ctx && ctxMessage ? (
         <div
           className="ctxmenu"

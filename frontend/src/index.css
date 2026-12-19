@@ -68,7 +68,7 @@ h1,h2,h3,.d{font-family:'Bricolage Grotesque',Figtree,sans-serif}
 .daysep span::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--acc);flex:none}
 [data-theme=dark] .daysep span{border-color:var(--ln);box-shadow:0 4px 16px rgba(0,0,0,.5)}
 @keyframes in{from{opacity:0;transform:translateY(10px) scale(.97)}}
-.b{background:var(--in-bg);color:var(--in-text);border:1px solid var(--in-border);width:fit-content;max-width:100%;padding:9px 14px 8px;border-radius:20px 20px 20px 6px;cursor:pointer;overflow-wrap:anywhere;transition:filter .15s,transform .15s}
+.b{background:var(--in-bg);color:var(--in-text);border:1px solid var(--in-border);width:fit-content;max-width:100%;padding:9px 14px 8px;border-radius:20px 20px 20px 6px;cursor:pointer;overflow-wrap:anywhere;transition:filter .15s,transform .15s;position:relative}
 .b:not(.emoji-only):hover{filter:brightness(1.045)}
 .b:not(.emoji-only):active{transform:scale(.985)}
 .b .lk{color:inherit}
@@ -112,7 +112,7 @@ h1,h2,h3,.d{font-family:'Bricolage Grotesque',Figtree,sans-serif}
 
 /* ---- Robot (AI) messages: default bubble, markdown, always-visible actions ---- */
 .message.bot{max-width:min(660px,94%)}
-.bot .b{background:var(--in-bg);color:var(--in-text);border:1px solid var(--in-border);width:fit-content;max-width:100%;padding:11px 16px 10px;border-radius:20px 20px 20px 6px;cursor:pointer;overflow-wrap:anywhere;line-height:1.55}
+.bot .b{background:var(--in-bg);color:var(--in-text);border:1px solid var(--in-border);width:fit-content;max-width:100%;padding:11px 16px 10px;border-radius:20px 20px 20px 6px;cursor:pointer;overflow-wrap:anywhere;line-height:1.55;position:relative}
 .bot .b .bbody{display:block}
 .bot .b.md{white-space:normal;padding:14px 18px 16px;line-height:1.55;border-radius:22px 22px 22px 6px}
 .bot .b.md>*+*{margin-top:.8em}
@@ -142,8 +142,13 @@ h1,h2,h3,.d{font-family:'Bricolage Grotesque',Figtree,sans-serif}
 .acticon .eq i:nth-child(2){animation-delay:.15s}.acticon .eq i:nth-child(3){animation-delay:.3s}
 .cr-i{width:16px;height:16px;flex:none}
 
+/* Robot action tray: floats under the robot bubble */
+.acticon-tray{position:absolute;bottom:-38px;right:2px;display:flex;align-items:center;gap:2px;background:transparent;border:0;padding:0;box-shadow:none;opacity:1;pointer-events:auto;z-index:3}
+.acticon-tray .acticon{width:30px;height:30px;font-size:13px}
+.acticon-tray .acticon:hover{background:color-mix(in srgb,var(--acc) 18%,transparent);color:var(--tx)}
+
 /* Robot message translation (inline toggle) */
-.transblock{margin-top:8px;padding-top:8px;border-top:1px solid color-mix(in srgb,var(--in-border) 75%,transparent);font-size:13.5px;line-height:1.5;cursor:default}
+.transblock{margin-top:34px;padding-top:8px;border-top:1px solid color-mix(in srgb,var(--in-border) 75%,transparent);font-size:13.5px;line-height:1.5;cursor:default;max-width:100%;min-width:0;overflow-wrap:anywhere}
 .translang{display:inline-block;margin-bottom:4px;font-size:10.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--in-meta)}
 .transblock .transloading{display:inline-flex;align-items:center;gap:6px;color:var(--in-meta)}
 .transblock .transloading .eq{display:inline-flex;align-items:center;gap:2px;height:12px}
@@ -151,6 +156,13 @@ h1,h2,h3,.d{font-family:'Bricolage Grotesque',Figtree,sans-serif}
 .transblock .transloading .eq i:nth-child(2){animation-delay:.15s}
 .transblock .transloading .eq i:nth-child(3){animation-delay:.3s}
 .transerr{color:var(--danger);font-size:13px}
+
+/* Robot translate dropdown */
+.tdrop{position:fixed;z-index:60;min-width:176px;padding:6px;border:1px solid var(--ln);border-radius:18px;background:var(--card);box-shadow:0 12px 32px rgba(0,0,0,.32),0 2px 8px rgba(0,0,0,.18);color:var(--tx)}
+.tdrop-q{margin:0;padding:8px 10px 4px;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mu)}
+.tdrop .ctxitem{margin:0}
+.tdrop-chk{margin-left:auto;color:var(--on);font-size:12px}
+.tdrop-chk.dim{color:var(--mu)}
 @keyframes eq{to{transform:scaleY(1)}}
 .rx{position:relative;display:inline-flex;align-items:center;gap:3px;background:var(--card);color:var(--tx);border:1px solid var(--ln);border-radius:99px;padding:2px 9px;font-size:13px;line-height:1.4;min-height:26px;box-shadow:0 1px 4px rgba(0,0,0,.18);cursor:pointer;transition:transform .15s,border-color .15s,background .15s}
 .rx:hover{transform:scale(1.07)}
