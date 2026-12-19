@@ -85,6 +85,9 @@ export const deleteMessage = (id: number, forEveryone = false) =>
 export const speakMessage = (id: number) =>
   api.post<{ attachment: AttachmentDto }>(`/chat/messages/${id}/speak`);
 
+export const translateMessage = (id: number, language: string) =>
+  api.post<{ text: string }>(`/chat/messages/${id}/translate`, { language });
+
 export const reactToMessage = (id: number, emoji: string) =>
   api.post(`/chat/messages/${id}/react`, { emoji });
 

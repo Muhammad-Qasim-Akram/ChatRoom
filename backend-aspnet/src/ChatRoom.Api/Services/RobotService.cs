@@ -102,6 +102,72 @@ if (root.TryGetProperty("choices", out var choices) && choices.ValueKind == Json
         return null;
     }
 
+    public async Task<string?> TranslateAsync(string text, string targetLanguage, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(_groq.ApiKey)) return null;
+        if (string.IsNullOrWhiteSpace(text)) return null;
+
+        var languageName = targetLanguage.ToLowerInvariant() switch
+        {
+            "ur" => "Urdu",
+            "hi" => "Hindi",
+            "pa" => "Punjabi",
+            _ => null,
+        };
+        if (languageName is null) return null;
+
+        var systemPrompt =
+            "You are a professional translator. Translate the user's message into " + languageName + " (" + targetLanguage + "). " +
+            "Preserve the original meaning, tone, and any markdown formatting (bold, lists, links, code). " +
+            "Reply with only the translation — no explanations, no notes, no original text.";
+
+        var payload = new
+        {
+            model = _groq.Model,
+            messages = new object[]
+            {
+                new { role = "system", content = systemPrompt },
+                new { role = "user", content = text },
+            },
+            temperature = 0.2,
+            max_tokens = 1200,
+        };
+
+        return await ChatCompletionAsync(payload, ct);
+    }
+
+    private async Task<string?> ChatCompletionAsync(object payload, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(_groq.ApiKey)) return null;
+
+        var json = JsonSerializer.Serialize(payload);
+        using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.groq.com/openai/v1/chat/completions")
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _groq.ApiKey);
+
+        using var res = await _http.CreateClient().SendAsync(req, ct);
+        if (!res.IsSuccessStatusCode)
+        {
+            _logger.LogWarning("Groq API returned {StatusCode}", res.StatusCode);
+            return null;
+        }
+
+        var body = await res.Content.ReadAsStringAsync(ct);
+        using var doc = JsonDocument.Parse(body);
+        var root = doc.RootElement;
+        if (root.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array
+            && choices.GetArrayLength() > 0
+            && choices[0].TryGetProperty("message", out var msg)
+            && msg.TryGetProperty("content", out var content))
+        {
+            return content.GetString()?.Trim();
+        }
+        _logger.LogWarning("Groq API returned unexpected payload");
+        return null;
+    }
+
     public async Task<byte[]?> GetSpeechAsync(string text, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(_groq.ApiKey)) return null;

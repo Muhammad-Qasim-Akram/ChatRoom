@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { tokenStore } from '../auth/tokenStore';
 import { refreshAccessToken } from '../auth/session';
-import { deleteMessage, getMessages, getRoom, markRead } from '../api/chat';
+import { deleteMessage, getMessages, getRoom, markRead, translateMessage } from '../api/chat';
 import { compressImage, compressVideo, fetchDownloadBlob, getDownloadUrl, getThumbnailUrl, saveBlobAs, saveBlobWithPicker, uploadFile } from '../api/files';
 import { parseUtc } from '../utils/time';
 import { emojiOnlyGraphemes, splitEmojiRuns } from '../utils/emoji';
@@ -176,6 +176,17 @@ function renderContent(text: string) {
 }
 
 const REACT_EMOJIS = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
+
+const TRANSLATE_LANGS = ['ur', 'hi', 'pa'] as const;
+type TranslateLang = (typeof TRANSLATE_LANGS)[number];
+const TRANSLATE_LABELS: Record<TranslateLang, string> = { ur: 'Urdu', hi: 'Hindi', pa: 'Punjabi' };
+
+interface TranslationVM {
+  texts: Partial<Record<TranslateLang, string>>;
+  lang: TranslateLang | null;
+  loading: TranslateLang | null;
+  error: string | null;
+}
 
 // One message can be read aloud at a time using the browser speech synthesis.
 function useSpeech() {
@@ -906,6 +917,32 @@ function FileAttachment({ attachment, autoDownload = true }: { attachment: VMAtt
   );
 }
 
+function TranslateButton({ tr, onCycle }: { tr: TranslationVM | undefined; onCycle: () => void }) {
+  const loading = tr?.loading ?? null;
+  const active = tr?.lang ?? null;
+  return (
+    <button
+      type="button"
+      className={`acticon${active ? ' on' : ''}`}
+      aria-label={active ? `Translate: ${TRANSLATE_LABELS[active]}. Click for the next language.` : 'Translate reply'}
+      title={active ? `Translate: ${TRANSLATE_LABELS[active]} (click for next)` : 'Translate reply'}
+      onClick={(e) => {
+        e.stopPropagation();
+        onCycle();
+      }}
+    >
+      {loading ? (
+        <span className="eq" aria-hidden="true"><i /><i /><i /></span>
+      ) : (
+        <svg className="cr-i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M3 12h18M12 3c2.5 2.5 3.8 5.6 3.8 9S14.5 18.5 12 21c-2.5-2.5-3.8-5.6-3.8-9S9.5 5.5 12 3z" />
+        </svg>
+      )}
+    </button>
+  );
+}
+
 export default function Conversation({ slug, roomId, roomName, meUsername, onToast, onReadUpTo, onProfileClick, autoDownloadMedia = true, blockedUsers = [], peerUsername = null }: ConversationProps) {
   const { accessToken } = useAuth();
   const [remoteBlocked, setRemoteBlocked] = useState(false);
@@ -933,6 +970,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   const longPressFiredRef = useRef(false);
   const speech = useSpeech();
   const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [translations, setTranslations] = useState<Record<number, TranslationVM>>({});
   // Blocking is enforced "either way" server-side. We know who *I* blocked from
   // blockedUsers; if a send is rejected with `cannot_send` the pair is blocked
   // (possibly they blocked me), so we surface a read-only state either way.
@@ -987,6 +1025,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     setLoading(true);
     setMessages([]);
     setUploads([]);
+    setTranslations({});
     setPickerOpen(false);
     previewUrlRef.current.forEach((url) => URL.revokeObjectURL(url));
     previewUrlRef.current.clear();
@@ -1937,6 +1976,56 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     }
   };
 
+  // Single translate button: cycles original -> Urdu -> Hindi -> Punjabi -> original.
+  // Translation is fetched on demand and cached per message per language.
+  const cycleTranslate = async (m: VM) => {
+    const cur = translations[m.id];
+    const curLang = cur?.lang ?? null;
+    const idx = curLang ? TRANSLATE_LANGS.indexOf(curLang) : -1;
+    const next: TranslateLang | null = idx === TRANSLATE_LANGS.length - 1 ? null : TRANSLATE_LANGS[idx + 1];
+
+    if (next === null) {
+      setTranslations((prev) => {
+        const copy = { ...prev };
+        delete copy[m.id];
+        return copy;
+      });
+      return;
+    }
+
+    setTranslations((prev) => {
+      const cur2 = prev[m.id];
+      if (cur2?.texts[next]) {
+        return { ...prev, [m.id]: { ...cur2, lang: next, loading: null, error: null } };
+      }
+      return { ...prev, [m.id]: { texts: cur2?.texts ?? {}, lang: next, loading: next, error: null } };
+    });
+
+    try {
+      const res = await translateMessage(m.id, next);
+      setTranslations((prev) => ({
+        ...prev,
+        [m.id]: {
+          texts: { ...(prev[m.id]?.texts ?? {}), [next]: res.data.text },
+          lang: next,
+          loading: null,
+          error: null,
+        },
+      }));
+    } catch {
+      setTranslations((prev) => ({
+        ...prev,
+        [m.id]: {
+          texts: prev[m.id]?.texts ?? {},
+          lang: prev[m.id]?.lang ?? null,
+          loading: null,
+          error: 'Translation unavailable',
+        },
+      }));
+      onToast('Translation unavailable');
+    }
+  };
+
   useEffect(() => {
     if (!ctx && !selectionMode) return;
     const onDown = (e: PointerEvent) => {
@@ -2016,6 +2105,8 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
 
     const isRobot = !mine && m.sender_username === 'robot';
     const botBubble = isRobot ? ' b md' : '';
+    const tr = translations[m.id];
+    const transText = tr?.lang ? tr.texts[tr.lang] : null;
     return (
       <div
         key={`${m.id}-${m.clientId ?? ''}`}
@@ -2130,6 +2221,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                         </svg>
                       )}
                     </button>
+                    <TranslateButton tr={translations[m.id]} onCycle={() => void cycleTranslate(m)} />
                     <button
                       type="button"
                       className={`acticon${copiedId === m.id ? ' done' : ''}`}
@@ -2152,6 +2244,18 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                 ) : null}
               </span>
               {(bubbleClock || isRobot) ? <span className="btime">{isSeenBoundary ? <span className="seenword">Seen · </span> : null}{bubbleTime}</span> : null}
+              {tr && tr.lang && transText ? (
+                <div className="transblock" onClick={(e) => e.stopPropagation()}>
+                  <span className="translang">{TRANSLATE_LABELS[tr.lang]}</span>
+                  {tr.loading ? (
+                    <span className="transloading"><span className="eq"><i /><i /><i /></span> Translating…</span>
+                  ) : tr.error ? (
+                    <span className="transerr">{tr.error}</span>
+                  ) : (
+                    <MarkdownBody text={transText} />
+                  )}
+                </div>
+              ) : null}
             </div>
           </>
         ) : otherAtts.length > 0 ? (

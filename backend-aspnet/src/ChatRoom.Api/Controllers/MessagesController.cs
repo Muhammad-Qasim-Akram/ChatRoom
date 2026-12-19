@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using ChatRoom.Api.Dtos;
 using ChatRoom.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -32,6 +33,19 @@ public class MessagesController : ControllerBase
     public async Task<IActionResult> Speak(long id, CancellationToken ct)
     {
         var (status, body) = await _messages.SpeakAsync(UserId(User), id, ct);
+        return StatusCode(status, body);
+    }
+
+    // POST /api/chat/messages/{id}/translate
+    // Body: { "language": "ur" | "hi" | "pa" }
+    // Returns { text } with the translation of a robot message.
+    [HttpPost("{id:long}/translate")]
+    public async Task<IActionResult> Translate(long id, [FromBody] TranslateRequest req, CancellationToken ct)
+    {
+        if (req is null || string.IsNullOrWhiteSpace(req.Language))
+            return BadRequest(new { message = "language is required" });
+
+        var (status, body) = await _messages.TranslateAsync(UserId(User), id, req.Language.Trim(), ct);
         return StatusCode(status, body);
     }
 }

@@ -54,6 +54,12 @@ public class MessageReactionDto
     public DateTime CreatedAt { get; set; }
 }
 
+// POST /api/chat/messages/{id}/translate body
+public class TranslateRequest
+{
+    public string Language { get; set; } = ""; // "ur" | "hi" | "pa"
+}
+
 public class NotificationDto
 {
     public long Id { get; set; }

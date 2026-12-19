@@ -141,6 +141,16 @@ h1,h2,h3,.d{font-family:'Bricolage Grotesque',Figtree,sans-serif}
 .acticon .eq i{width:2px;height:12px;border-radius:1px;background:var(--acc);transform:scaleY(.4);animation:eq .8s ease-in-out infinite alternate}
 .acticon .eq i:nth-child(2){animation-delay:.15s}.acticon .eq i:nth-child(3){animation-delay:.3s}
 .cr-i{width:16px;height:16px;flex:none}
+
+/* Robot message translation (inline toggle) */
+.transblock{margin-top:8px;padding-top:8px;border-top:1px solid color-mix(in srgb,var(--in-border) 75%,transparent);font-size:13.5px;line-height:1.5;cursor:default}
+.translang{display:inline-block;margin-bottom:4px;font-size:10.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--in-meta)}
+.transblock .transloading{display:inline-flex;align-items:center;gap:6px;color:var(--in-meta)}
+.transblock .transloading .eq{display:inline-flex;align-items:center;gap:2px;height:12px}
+.transblock .transloading .eq i{width:2px;height:12px;border-radius:1px;background:var(--acc);transform:scaleY(.4);animation:eq .8s ease-in-out infinite alternate}
+.transblock .transloading .eq i:nth-child(2){animation-delay:.15s}
+.transblock .transloading .eq i:nth-child(3){animation-delay:.3s}
+.transerr{color:var(--danger);font-size:13px}
 @keyframes eq{to{transform:scaleY(1)}}
 .rx{position:relative;display:inline-flex;align-items:center;gap:3px;background:var(--card);color:var(--tx);border:1px solid var(--ln);border-radius:99px;padding:2px 9px;font-size:13px;line-height:1.4;min-height:26px;box-shadow:0 1px 4px rgba(0,0,0,.18);cursor:pointer;transition:transform .15s,border-color .15s,background .15s}
 .rx:hover{transform:scale(1.07)}

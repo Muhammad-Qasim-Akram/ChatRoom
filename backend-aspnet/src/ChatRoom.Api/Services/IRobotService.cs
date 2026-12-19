@@ -15,4 +15,10 @@ public interface IRobotService
     /// Returns null when Groq is not configured or synthesis fails.
     /// </summary>
     Task<byte[]?> GetSpeechAsync(string text, CancellationToken ct);
+
+    /// <summary>
+    /// Translates text into one of the supported languages (ur, hi, pa).
+    /// Returns null when Groq is not configured or the language is unsupported.
+    /// </summary>
+    Task<string?> TranslateAsync(string text, string targetLanguage, CancellationToken ct);
 }

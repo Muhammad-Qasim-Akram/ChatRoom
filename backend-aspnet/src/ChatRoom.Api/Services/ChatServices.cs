@@ -1645,6 +1645,7 @@ public interface IMessagesService
     Task<(List<MessageDto> Items, bool HasMore)> ListAfterAsync(long userId, string slug, long afterId, int limit, CancellationToken ct);
     Task<(int Status, object Body)> DeleteAsync(long userId, long messageId, bool forEveryone = false, CancellationToken ct = default);
     Task<(int Status, object Body)> SpeakAsync(long userId, long messageId, CancellationToken ct);
+    Task<(int Status, object Body)> TranslateAsync(long userId, long messageId, string language, CancellationToken ct);
 }
 
 public class MessagesService : IMessagesService
@@ -1912,6 +1913,37 @@ public class MessagesService : IMessagesService
                 new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.SnakeCaseLower }), ct);
 
         return (StatusCodes.Status200OK, new { attachment = attachmentDto });
+    }
+
+    // POST /api/chat/messages/{id}/translate
+    // Translates a robot message's text on demand. Body: { "language": "ur" | "hi" | "pa" }
+    public async Task<(int Status, object Body)> TranslateAsync(long userId, long messageId, string language, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(language))
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "language is required");
+
+        var message = await _db.Messages.AsNoTracking().FirstOrDefaultAsync(m => m.Id == messageId, ct);
+        if (message is null)
+            throw new ApiErrorException(StatusCodes.Status404NotFound, "message not found");
+
+        var isMember = await _db.RoomMembers.AsNoTracking()
+            .AnyAsync(rm => rm.RoomId == message.RoomId && rm.UserId == userId, ct);
+        if (!isMember)
+            throw new ApiErrorException(StatusCodes.Status403Forbidden, "not in this room");
+
+        var robotUser = await _db.Users.AsNoTracking()
+            .FirstOrDefaultAsync(u => u.NormalizedUsername == "ROBOT", ct);
+        if (robotUser is null || message.SenderId != robotUser.Id)
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "only robot messages can be translated");
+
+        if (string.IsNullOrWhiteSpace(message.Content))
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "message has no text to translate");
+
+        var translated = await _robot.TranslateAsync(message.Content, language, ct);
+        if (translated is null)
+            return (StatusCodes.Status502BadGateway, new { message = "translation unavailable" });
+
+        return (StatusCodes.Status200OK, new { text = translated });
     }
 }
 
