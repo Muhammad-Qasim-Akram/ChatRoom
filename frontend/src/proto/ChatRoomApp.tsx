@@ -1394,7 +1394,9 @@ export default function ChatRoomApp() {
               onClick={
                 isDirect && headerPeer
                   ? () => openProfile(headerPeer.username, headerPeer.display_name, headerPeer.avatar_url)
-                  : undefined
+                  : !isDirect
+                    ? () => { setRightOpen(true); setRightClosed(false); }
+                    : undefined
               }
             />
           ) : null}
@@ -1429,7 +1431,8 @@ export default function ChatRoomApp() {
         <div className="sub">
           <span className="mstack" aria-hidden="true">
             {members.slice(0, 5).map((m) => (
-              <Avatar key={m.username} name={m.display_name || m.username} imageUrl={m.avatar_url} />
+              <Avatar key={m.username} name={m.display_name || m.username} imageUrl={m.avatar_url}
+                onClick={() => openProfile(m.username, m.display_name || m.username, m.avatar_url)} />
             ))}
           </span>
           <span id="rm" className="mu" style={{ color: 'inherit' }}>
