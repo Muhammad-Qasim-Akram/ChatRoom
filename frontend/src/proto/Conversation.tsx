@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { tokenStore } from '../auth/TokenStore';
+import { tokenStore } from '../auth/tokenStore';
 import { refreshAccessToken } from '../auth/session';
 import { deleteMessage, getMessages, getRoom, markRead } from '../api/chat';
 import { compressImage, compressVideo, fetchDownloadBlob, getDownloadUrl, getThumbnailUrl, saveBlobAs, saveBlobWithPicker, uploadFile } from '../api/files';
