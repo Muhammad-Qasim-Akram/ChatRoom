@@ -2522,6 +2522,16 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       >
         {replyTo ? (
           <div className="replybar" role="status">
+            <span className="replybar-ic" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <path d="M9 14L4 9l5-5M4 9h10a8 8 0 018 8v1" />
+                <path d="M15 19l5-5-5-5" />
+              </svg>
+            </span>
+            <div className="replybar-main">
+              <div className="replybar-to">Replying to {replyTo.reply_to_sender ?? replyTo.sender_username}</div>
+              <div className="replybar-preview">{toPlainText(replyTo.content).slice(0, 120)}</div>
+            </div>
             <button
               type="button"
               className="replybar-x"
@@ -2532,10 +2542,6 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                 <path d="M6 6l12 12M18 6L6 18" />
               </svg>
             </button>
-            <div className="replybar-main">
-              <div className="replybar-to">Replying to {replyTo.reply_to_sender ?? replyTo.sender_username}</div>
-              <div className="replybar-preview">{toPlainText(replyTo.content).slice(0, 120)}</div>
-            </div>
           </div>
         ) : null}
         <button type="button" className="ib" id="att" aria-label="Attach file" onClick={() => fileRef.current?.click()}>
