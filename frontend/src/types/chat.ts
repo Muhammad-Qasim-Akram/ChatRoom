@@ -33,6 +33,9 @@ export interface MessageDto {
   seen?: boolean;
   reactions: MessageReactionDto[];
   attachments: AttachmentDto[];
+  reply_to_id?: number | null;
+  reply_to_sender?: string | null;
+  reply_to_content?: string | null;
 }
 
 export interface MessageReactionDto {

@@ -26,7 +26,8 @@ public interface IRealtimeService
         string content,
         IReadOnlyList<IncomingAttachment> attachments,
         CancellationToken ct,
-        string? clientMessageId = null);
+        string? clientMessageId = null,
+        long? replyToId = null);
     Task<string?> ToggleReactionAsync(User user, Room room, long messageId, string emoji, CancellationToken ct);
     Task BroadcastMessageDeletedAsync(Room room, long messageId, CancellationToken ct);
     Task BroadcastAttachmentRemovedAsync(Room room, long attachmentId, CancellationToken ct);
@@ -108,7 +109,8 @@ public class RealtimeService : IRealtimeService
         string content,
         IReadOnlyList<IncomingAttachment> attachments,
         CancellationToken ct,
-        string? clientMessageId = null)
+        string? clientMessageId = null,
+        long? replyToId = null)
     {
         // Defense in depth: even if a socket is open, a non-member cannot post.
         if (!await _access.CanAccessAsync(user.Id, room.Id, ct)) return null;
@@ -183,12 +185,23 @@ public class RealtimeService : IRealtimeService
 
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
 
+        // Validate the quoted parent belongs to the same room; otherwise ignore the reply.
+        if (replyToId is { } rid && rid > 0)
+        {
+            var parentRoom = await _db.Messages.AsNoTracking()
+                .Where(m => m.Id == rid)
+                .Select(m => (long?)m.RoomId)
+                .FirstOrDefaultAsync(ct);
+            if (parentRoom != room.Id) replyToId = null;
+        }
+
         var message = new Message
         {
             RoomId = room.Id,
             SenderId = user.Id,
             Content = content,
             ClientMsgId = string.IsNullOrEmpty(clientMessageId) ? null : clientMessageId,
+            ReplyToId = replyToId,
             Timestamp = DateTime.UtcNow,
         };
         _db.Messages.Add(message);
@@ -477,7 +490,27 @@ public class RealtimeService : IRealtimeService
             timestamp = FormatTimestamp(message.Timestamp),
             client_message_id = clientMessageId,
             attachments = attachmentDtos, // additive; old clients ignore it
+            reply_to_id = message.ReplyToId,
+            reply_to_sender = message.ReplyToId is { } pid ? await LoadReplySenderAsync(pid, ct) : null,
+            reply_to_content = message.ReplyToId is { } pid2 ? await LoadReplyContentAsync(pid2, ct) : null,
         }, JsonOpts);
+    }
+
+    // Parent sender username for the quote bar (null when the parent is gone).
+    private async Task<string?> LoadReplySenderAsync(long parentId, CancellationToken ct) =>
+        await _db.Messages.AsNoTracking()
+            .Where(m => m.Id == parentId)
+            .Select(m => m.Sender.Username)
+            .FirstOrDefaultAsync(ct);
+
+    private async Task<string?> LoadReplyContentAsync(long parentId, CancellationToken ct)
+    {
+        var content = await _db.Messages.AsNoTracking()
+            .Where(m => m.Id == parentId && m.MessageType == "text")
+            .Select(m => m.Content)
+            .FirstOrDefaultAsync(ct);
+        if (string.IsNullOrEmpty(content)) return null;
+        return content.Length > 120 ? content[..120] + "…" : content;
     }
 
     private async Task<Message?> LoadByClientMsgIdAsync(long roomId, long senderId, string clientMsgId, CancellationToken ct) =>
@@ -511,6 +544,9 @@ public class RealtimeService : IRealtimeService
             ["client_message_id"] = clientMessageId,
             ["attachments"] = atts,
             ["deduped"] = true,
+            ["reply_to_id"] = message.ReplyToId,
+            ["reply_to_sender"] = message.ReplyToId is { } dpid ? await LoadReplySenderAsync(dpid, ct) : null,
+            ["reply_to_content"] = message.ReplyToId is { } dpid2 ? await LoadReplyContentAsync(dpid2, ct) : null,
         };
         return JsonSerializer.Serialize(frame, JsonOpts);
     }

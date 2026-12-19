@@ -316,6 +316,10 @@ namespace ChatRoom.Api.Migrations
                         .HasDefaultValue("text")
                         .HasColumnName("message_type");
 
+                    b.Property<long?>("ReplyToId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("reply_to_id");
+
                     b.Property<long>("RoomId")
                         .HasColumnType("bigint")
                         .HasColumnName("room_id");
@@ -331,6 +335,8 @@ namespace ChatRoom.Api.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CallId");
+
+                    b.HasIndex("ReplyToId");
 
                     b.HasIndex("SenderId");
 
@@ -1326,6 +1332,11 @@ namespace ChatRoom.Api.Migrations
                         .HasForeignKey("CallId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("ChatRoom.Api.Data.Entities.Message", "ReplyTo")
+                        .WithMany()
+                        .HasForeignKey("ReplyToId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("ChatRoom.Api.Data.Entities.Room", "Room")
                         .WithMany("Messages")
                         .HasForeignKey("RoomId")
@@ -1339,6 +1350,8 @@ namespace ChatRoom.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("Call");
+
+                    b.Navigation("ReplyTo");
 
                     b.Navigation("Room");
 

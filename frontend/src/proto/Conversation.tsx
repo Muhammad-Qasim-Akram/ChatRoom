@@ -25,6 +25,9 @@ interface VM {
   seen?: boolean;
   reactions: { emoji: string; username: string }[];
   attachments: VMAttachment[];
+  reply_to_id?: number | null;
+  reply_to_sender?: string | null;
+  reply_to_content?: string | null;
 }
 
 interface UploadVM {
@@ -229,6 +232,9 @@ function toVM(m: MessageDto): VM {
     seen: !!m.seen,
     reactions: (m.reactions ?? []).map((r) => ({ emoji: r.emoji, username: r.username })),
     attachments: (m.attachments ?? []).map((a) => ({ ...a })),
+    reply_to_id: m.reply_to_id ?? null,
+    reply_to_sender: m.reply_to_sender ?? null,
+    reply_to_content: m.reply_to_content ?? null,
   };
 }
 
@@ -971,6 +977,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   const speech = useSpeech();
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [translations, setTranslations] = useState<Record<number, TranslationVM>>({});
+  const [replyTo, setReplyTo] = useState<VM | null>(null);
   // Blocking is enforced "either way" server-side. We know who *I* blocked from
   // blockedUsers; if a send is rejected with `cannot_send` the pair is blocked
   // (possibly they blocked me), so we surface a read-only state either way.
@@ -1119,6 +1126,9 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           seen: false,
           reactions: [],
           attachments: Array.isArray(data.attachments) ? (data.attachments as VMAttachment[]) : [],
+          reply_to_id: typeof data.reply_to_id === 'number' ? data.reply_to_id : null,
+          reply_to_sender: typeof data.reply_to_sender === 'string' ? data.reply_to_sender : null,
+          reply_to_content: typeof data.reply_to_content === 'string' ? data.reply_to_content : null,
         };
         setMessages((prev) => {
           const byClient = clientId ? prev.findIndex((m) => m.clientId === clientId) : -1;
@@ -1636,7 +1646,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
 
   type PendingAtt = { upload_id: number; name: string; mime: string; kind: 'file' | 'image' };
 
-  const deliver = async (text: string, attachments: PendingAtt[]): Promise<boolean> => {
+  const deliver = async (text: string, attachments: PendingAtt[], replyToId?: number | null): Promise<boolean> => {
     if (!text && attachments.length === 0) return false;
     let connected = await ensureConnected();
     if (!connected) {
@@ -1664,6 +1674,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         content: text,
         timestamp: new Date().toISOString(),
         pending: true,
+        reply_to_id: replyToId ?? null,
         reactions: [],
         attachments: attachments.map((a) => ({
           id: -a.upload_id,
@@ -1683,6 +1694,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           type: 'message',
           message: text,
           client_message_id: clientId,
+          reply_to_id: replyToId ?? null,
           attachments: attachments.map((a) => ({ upload_id: a.upload_id, name: a.name })),
         })
       );
@@ -1711,7 +1723,8 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       const rect = taRef.current?.getBoundingClientRect() ?? box?.getBoundingClientRect();
       if (rect) specs.push({ rect, text, delay: 0 });
     }
-    if (!(await deliver(text, attachments))) return;
+    const replyId = replyTo?.id ?? null;
+    if (!(await deliver(text, attachments, replyId))) return;
     const sentUploadIds = new Set(attachments.map((a) => a.upload_id));
     const sentKeys = uploads
       .filter((u) => u.uploadId !== undefined && sentUploadIds.has(u.uploadId))
@@ -1719,6 +1732,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     setPending([]);
     setUploads((prev) => prev.filter((u) => !(u.done && u.uploadId !== undefined && sentUploadIds.has(u.uploadId))));
     setInput('');
+    setReplyTo(null);
     spawnFlyToChat(specs);
     if (sentKeys.length > 0) {
       window.setTimeout(() => sentKeys.forEach((k) => releasePreview(k)), 700);
@@ -2182,6 +2196,12 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
             })}
           </span>
         ) : null}
+        {m.reply_to_id ? (
+          <div className="reply-quote">
+            <div className="reply-quote-meta">Replying to {m.reply_to_sender ?? 'unknown'}</div>
+            <div className="reply-quote-text">{m.reply_to_content ?? ''}</div>
+          </div>
+        ) : null}
         {m.content ? (
           <>
             <div
@@ -2500,6 +2520,24 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           void sendMessage();
         }}
       >
+        {replyTo ? (
+          <div className="replybar" role="status">
+            <button
+              type="button"
+              className="replybar-x"
+              aria-label="Cancel reply"
+              onClick={() => setReplyTo(null)}
+            >
+              <svg viewBox="0 0 24 24">
+                <path d="M6 6l12 12M18 6L6 18" />
+              </svg>
+            </button>
+            <div className="replybar-main">
+              <div className="replybar-to">Replying to {replyTo.reply_to_sender ?? replyTo.sender_username}</div>
+              <div className="replybar-preview">{toPlainText(replyTo.content).slice(0, 120)}</div>
+            </div>
+          </div>
+        ) : null}
         <button type="button" className="ib" id="att" aria-label="Attach file" onClick={() => fileRef.current?.click()}>
           <svg viewBox="0 0 24 24">
             <path d="M12 5v14M5 12h14" />
@@ -2564,25 +2602,27 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                             Compress
                           </button>
                         ) : null}
-                        <button
-                          type="button"
-                          className="btn g"
-                          style={{ padding: '8px 14px' }}
-                          onClick={() => void chooseOriginal(u.key)}
-                        >
-                          Send original
-                        </button>
-                        <button
-                          type="button"
-                          className="btn g"
-                          style={{ padding: '8px 14px' }}
-                          onClick={() => cancelChoice(u.key)}
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
+                        {canCompressMime(u.mime) ? (
+                          <button
+                            type="button"
+                            className="ctxitem"
+                            role="menuitem"
+                            onClick={() => void chooseOriginal(u.key)}
+                          >
+                            Send original
+                          </button>
+                        ) : null}
+<button
+  type="button"
+  className="btn g"
+  style={{ padding: '8px 14px' }}
+  onClick={() => cancelChoice(u.key)}
+>
+  Cancel
+</button>
+</div>
+) : null}
+</div>
                   {u.done || u.failed ? (
                     <button
                       type="button"
@@ -2812,6 +2852,22 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                   <path d="M9 11l3 3L22 4M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h9" />
                 </svg>
                 Select
+              </button>
+<button
+                type="button"
+                className="ctxitem"
+                role="menuitem"
+                onClick={() => {
+                  const t = ctxMessage;
+                  setCtx(null);
+                  setReplyTo(t);
+                }}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M9 14L4 9l5-5M4 9h10a8 8 0 018 8v1" />
+                  <path d="M15 19l5-5-5-5" />
+                </svg>
+                Reply
               </button>
               {ctxMessage.content ? (
                 <button

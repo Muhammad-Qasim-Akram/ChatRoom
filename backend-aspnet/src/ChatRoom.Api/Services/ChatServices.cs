@@ -2648,6 +2648,7 @@ internal static class MessageQueries
                 Timestamp = m.Timestamp,
                 MessageType = m.MessageType,
                 CallId = m.CallId,
+                ReplyToId = m.ReplyToId,
                 Reactions = m.Reactions
                     .OrderBy(r => r.CreatedAt)
                     .Select(r => new MessageReactionDto
@@ -2664,6 +2665,34 @@ internal static class MessageQueries
             .ToListAsync(ct);
 
         list.Reverse(); // ascending, oldest -> newest
+
+        // Reply quote snapshots: parent sender + truncated content for each reply.
+        var replyParentIds = list.Where(m => m.ReplyToId is { } rp && rp > 0)
+            .Select(m => m.ReplyToId!.Value)
+            .Distinct()
+            .ToArray();
+        if (replyParentIds.Length > 0)
+        {
+            var parentRows = await db.Messages.AsNoTracking()
+                .Where(m => replyParentIds.Contains(m.Id))
+                .Select(m => new
+                {
+                    Id = m.Id,
+                    Sender = m.Sender.Username,
+                    Content = m.MessageType == "text" ? m.Content : null,
+                })
+                .ToListAsync(ct);
+            var ridSender = parentRows.ToDictionary(x => x.Id, x => x.Sender);
+            var ridContent = parentRows
+                .Where(x => x.Content is not null)
+                .ToDictionary(x => x.Id, x => x.Content!.Length > 120 ? x.Content[..120] + "…" : x.Content);
+            foreach (var message in list)
+            {
+                if (message.ReplyToId is not { } pid) continue;
+                message.ReplyToSender = ridSender.GetValueOrDefault(pid);
+                message.ReplyToContent = ridContent.GetValueOrDefault(pid);
+            }
+        }
 
         var messageIds = list.Select(m => m.Id).ToArray();
         if (messageIds.Length == 0) return list;

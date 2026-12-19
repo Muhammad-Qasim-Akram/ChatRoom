@@ -42,6 +42,9 @@ public class MessageDto
     public bool Seen { get; set; }              // "seen": viewer sent it and another member has read up to it
     public List<MessageReactionDto> Reactions { get; set; } = new();
     public List<AttachmentDto> Attachments { get; set; } = new();
+    public long? ReplyToId { get; set; }                    // "reply_to_id"
+    public string? ReplyToSender { get; set; }               // "reply_to_sender" (snapshot for the quote bar)
+    public string? ReplyToContent { get; set; }              // "reply_to_content" (truncated quote snippet)
 }
 
 public class MessageReactionDto

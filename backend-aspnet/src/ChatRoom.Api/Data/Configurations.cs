@@ -183,6 +183,14 @@ public class MessageConfiguration : IEntityTypeConfiguration<Message>
         b.Property(m => m.MessageType).HasColumnName("message_type").HasMaxLength(20).HasDefaultValue("text");
         b.Property(m => m.CallId).HasColumnName("call_id");
 
+        // Reply quoting: nullable self-FK to the parent message. On delete of the
+        // parent, orphaned replies keep their text but lose the link.
+        b.Property(m => m.ReplyToId).HasColumnName("reply_to_id");
+        b.HasOne(m => m.ReplyTo)
+            .WithMany()
+            .HasForeignKey(m => m.ReplyToId)
+            .OnDelete(DeleteBehavior.SetNull);
+
         // Step 3: Indexes for pagination and unread counts
         b.HasIndex(m => new { m.RoomId, m.Id }).HasDatabaseName("IX_chat_message_room_id_id");
         b.HasIndex(m => new { m.RoomId, m.Timestamp }).HasDatabaseName("IX_chat_message_room_id_timestamp");

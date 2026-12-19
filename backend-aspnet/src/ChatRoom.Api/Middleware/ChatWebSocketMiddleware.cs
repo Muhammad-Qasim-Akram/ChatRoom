@@ -278,8 +278,12 @@ public class ChatWebSocketMiddleware
                                           clientId.ValueKind == JsonValueKind.String
                         ? clientId.GetString()
                         : null;
+                    long? replyToId = null;
+                    if (root.TryGetProperty("reply_to_id", out var rid) && rid.ValueKind == JsonValueKind.Number
+                        && rid.TryGetInt64(out var ridVal))
+                        replyToId = ridVal;
                     var frame = await realtime.SaveMessageAsync(
-                        user, room, content, attachments, CancellationToken.None, clientMessageId);
+                        user, room, content, attachments, CancellationToken.None, clientMessageId, replyToId);
                     if (frame is not null)
                     {
                         using var response = JsonDocument.Parse(frame);

@@ -11,9 +11,11 @@ public class Message
     public DateTime Timestamp { get; set; } // "timestamp" (Django auto_now_add)
     public string MessageType { get; set; } = "text";
     public Guid? CallId { get; set; }
+    public long? ReplyToId { get; set; }      // "reply_to_id": quoted parent message (nullable)
 
     public Room Room { get; set; } = null!;  // navigation
     public User Sender { get; set; } = null!; // navigation
     public Call? Call { get; set; }
+    public Message? ReplyTo { get; set; }     // navigation: quoted parent
     public ICollection<MessageReaction> Reactions { get; set; } = new List<MessageReaction>(); // related_name='reactions'
 }
