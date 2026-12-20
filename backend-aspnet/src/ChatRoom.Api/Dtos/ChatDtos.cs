@@ -139,6 +139,19 @@ public class AddMembersRequest
     public List<string>? Members { get; set; }
 }
 
+public class AddMemberSkipDto
+{
+    public string Username { get; set; } = "";
+    public string Reason { get; set; } = "";
+}
+
+public class AddMembersResponseDto
+{
+    public RoomDto Room { get; set; } = null!;
+    public List<string> Added { get; set; } = new();
+    public List<AddMemberSkipDto> Skipped { get; set; } = new();
+}
+
 public class UserSearchResultDto
 {
     public long Id { get; set; }

@@ -146,9 +146,20 @@ export interface RoomMemberDto {
   username: string;
   display_name: string;
   avatar_url: string;
-  role: string;
+  role: string; // owner | member
   joined_at: string;
-  is_online: boolean | null;
+  is_online?: boolean | null;
+}
+
+export interface AddMemberSkipDto {
+  username: string;
+  reason: string;
+}
+
+export interface AddMembersResponseDto {
+  room: RoomDto;
+  added: string[];
+  skipped: AddMemberSkipDto[];
 }
 
 export interface RoomMembersResponseDto {

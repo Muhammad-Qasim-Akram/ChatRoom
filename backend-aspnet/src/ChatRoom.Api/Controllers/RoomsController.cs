@@ -45,7 +45,7 @@ public class RoomsController : ControllerBase
     }
 
     [HttpPost("{slug}/members")]
-    public async Task<ActionResult<RoomDto>> AddMembers(string slug, [FromBody] AddMembersRequest req, CancellationToken ct)
+    public async Task<ActionResult<AddMembersResponseDto>> AddMembers(string slug, [FromBody] AddMembersRequest req, CancellationToken ct)
         => Ok(await _rooms.AddMembersAsync(UserId(User), slug, req.Members ?? new(), ct));
 
     [HttpDelete("{slug}/members/{username}")]

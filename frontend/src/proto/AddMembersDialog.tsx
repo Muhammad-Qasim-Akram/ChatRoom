@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type KeyboardEvent } from "react";
+import type { AddMemberSkipDto } from "../types/chat";
 import "./room-settings.css";
 import "./add-members.css";
 
@@ -27,16 +28,39 @@ export interface AddMembersDialogProps {
   open: boolean;
   input: string;
   error: string;
+  issues: AddMemberSkipDto[];
+  addedCount: number;
   busy: boolean;
   onInput: (value: string) => void;
   onSubmit: () => void;
   onClose: () => void;
 }
 
+function issueMessage(reason: string): string {
+  switch (reason) {
+    case "not_found":
+      return "No user with that username.";
+    case "already_member":
+      return "Already a member of this room.";
+    case "self":
+      return "You can't add yourself.";
+    case "blocked":
+      return "You blocked this user, so they can't be added.";
+    case "privacy":
+      return "This user doesn't allow being added to groups.";
+    case "duplicate":
+      return "That username was submitted more than once.";
+    default:
+      return "This user could not be added.";
+  }
+}
+
 export default function AddMembersDialog({
   open,
   input,
   error,
+  issues,
+  addedCount,
   busy,
   onInput,
   onSubmit,
@@ -68,6 +92,17 @@ export default function AddMembersDialog({
   }
 
   const names = input.trim() ? input.trim().split(/[\s,]+/).filter(Boolean).length : 0;
+  const describedBy =
+    [error ? "panelAddMemberError" : null, issues.length ? "panelAddMemberIssues" : null]
+      .filter(Boolean)
+      .join(" ") || undefined;
+  const stateText = busy
+    ? "Adding…"
+    : addedCount > 0
+      ? "Some added — review below"
+      : issues.length > 0
+        ? "Check the names below"
+        : "Press Enter to add";
 
   return (
     <div

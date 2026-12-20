@@ -3,6 +3,7 @@ import type {
   AttachmentDto,
   BlockDto,
   CreateMessageRequestRequest,
+  AddMembersResponseDto,
   DiscoverResponseDto,
   MessageRequestDto,
   NotificationDto,
@@ -48,7 +49,7 @@ export const joinRoom = (slug: string) => api.post<RoomDto>(`/chat/rooms/${enc(s
 export const leaveRoom = (slug: string) => api.post(`/chat/rooms/${enc(slug)}/leave`);
 
 export const addMembers = (slug: string, members: string[]) =>
-  api.post<RoomDto>(`/chat/rooms/${enc(slug)}/members`, { members });
+  api.post<AddMembersResponseDto>(`/chat/rooms/${enc(slug)}/members`, { members });
 
 export const removeMember = (slug: string, username: string) =>
   api.delete(`/chat/rooms/${enc(slug)}/members/${enc(username)}`);

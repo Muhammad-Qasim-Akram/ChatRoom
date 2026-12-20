@@ -146,7 +146,7 @@ public interface IRoomsService
     Task<RoomDto?> UpdateAsync(long userId, string slug, UpdateRoomRequest req, CancellationToken ct);
     Task<string?> JoinAsync(long userId, string slug, CancellationToken ct); // null => room not found / not accessible
     Task<RoomListItemDto?> JoinAndGetRoomAsync(long userId, string slug, CancellationToken ct);
-    Task<RoomDto> AddMembersAsync(long userId, string slug, List<string> usernames, CancellationToken ct);
+    Task<AddMembersResponseDto> AddMembersAsync(long userId, string slug, List<string> usernames, CancellationToken ct);
     Task<RoomDto?> RemoveMemberAsync(long userId, string slug, string username, CancellationToken ct);
     Task<bool> LeaveAsync(long userId, string slug, CancellationToken ct);
     Task<bool> DeleteAsync(long userId, string slug, CancellationToken ct);
@@ -627,25 +627,59 @@ public class RoomsService : IRoomsService
             if (!IsOwner(room, userId))
                 throw new ApiErrorException(StatusCodes.Status403Forbidden, "only the creator can add members");
 
-            var names = (usernames ?? new List<string>())
-                .Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim())
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            var candidates = await _db.Users.Where(u => names.Contains(u.Username)).ToListAsync(ct);
+            var entered = new List<string>();
+            var nameCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in usernames ?? new List<string>())
+            {
+                var name = raw?.Trim();
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                entered.Add(name);
+                nameCounts[name] = nameCounts.GetValueOrDefault(name) + 1;
+            }
+            var uniqueNames = entered.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var candidates = await _db.Users.Where(u => uniqueNames.Contains(u.Username)).ToListAsync(ct);
+            var candidateByUsername = new Dictionary<string, User>(StringComparer.OrdinalIgnoreCase);
+            foreach (var u in candidates) candidateByUsername[u.Username] = u;
 
             var now = DateTime.UtcNow;
             var pending = new List<User>();
-            // Phase 3B: blocked users are silently skipped on group adds.
+            var skipped = new List<AddMemberSkipDto>();
+            var handled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var blockedWithCreator = await BlocksService.BlockedWithAsync(_db, userId, ct);
-            foreach (var u in candidates)
+
+            foreach (var name in entered)
             {
-                if (!blockedWithCreator.Contains(u.Id)
-                    && await _privacy.CanAddToGroupAsync(userId, u.Id, ct)
-                    && !room.RoomMembers.Any(m => m.UserId == u.Id)
-                    && !pending.Any(p => p.Id == u.Id))
+                if (!handled.Add(name))
                 {
-                    pending.Add(u);
+                    skipped.Add(new AddMemberSkipDto { Username = name, Reason = "duplicate" });
+                    continue;
                 }
-                // Silently skip users who don't allow being added to groups
+                if (!candidateByUsername.TryGetValue(name, out var user))
+                {
+                    skipped.Add(new AddMemberSkipDto { Username = name, Reason = "not_found" });
+                    continue;
+                }
+                if (room.RoomMembers.Any(m => m.UserId == user.Id))
+                {
+                    skipped.Add(new AddMemberSkipDto { Username = name, Reason = "already_member" });
+                    continue;
+                }
+                if (user.Id == userId)
+                {
+                    skipped.Add(new AddMemberSkipDto { Username = name, Reason = "self" });
+                    continue;
+                }
+                if (blockedWithCreator.Contains(user.Id))
+                {
+                    skipped.Add(new AddMemberSkipDto { Username = name, Reason = "blocked" });
+                    continue;
+                }
+                if (!await _privacy.CanAddToGroupAsync(userId, user.Id, ct))
+                {
+                    skipped.Add(new AddMemberSkipDto { Username = name, Reason = "privacy" });
+                    continue;
+                }
+                pending.Add(user);
             }
 
             // Step 3 review: reject the whole add if it would exceed the room cap.
@@ -718,7 +752,12 @@ public class RoomsService : IRoomsService
                 await BroadcastToRoomAsync(room.Slug, new { type = "member_added", room_slug = room.Slug, username = u.Username, added_by = creatorName }, ct);
             }
 
-            return await GetDtoByIdAsync(userId, room.Id, ct);
+            return new AddMembersResponseDto
+            {
+                Room = await GetDtoByIdAsync(userId, room.Id, ct),
+                Added = added.Select(u => u.Username).ToList(),
+                Skipped = skipped,
+            };
         }
 
         public async Task<RoomDto?> RemoveMemberAsync(long userId, string slug, string username, CancellationToken ct)
