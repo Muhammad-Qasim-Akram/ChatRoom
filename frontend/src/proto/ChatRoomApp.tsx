@@ -15,6 +15,7 @@ import {
   deleteAvatar,
   deleteRoom,
   discoverRooms,
+  addMembers,
   getMyProfile,
   getNotifications,
   getPresence,
@@ -217,6 +218,9 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
   const [roomDescDraft, setRoomDescDraft] = useState('');
   const [roomBusy, setRoomBusy] = useState(false);
   const [roomSaveError, setRoomSaveError] = useState('');
+  const [addMemberInput, setAddMemberInput] = useState('');
+  const [addingMember, setAddingMember] = useState(false);
+  const [memberError, setMemberError] = useState('');
   const toastTimer = useRef<number | undefined>(undefined);
   const startedAtRef = useRef<number>(0);
   const secondsRef = useRef(0);
@@ -558,6 +562,54 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
       cancelled = true;
     };
   }, [selectedSlug, meUsername]);
+
+  const refreshMembers = useCallback(async (slug: string) => {
+    const all: RoomMemberDto[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 5; page += 1) {
+      try {
+        const mres = await getRoomMembers(slug, cursor, 100);
+        all.push(...(mres.data.items ?? []));
+        cursor = mres.data.next_cursor;
+        if (!cursor) break;
+      } catch {
+        break;
+      }
+    }
+    setMembers(all);
+    setMemberCount((prev) => Math.max(prev, all.length));
+    const names = all.map((m) => m.username).filter(Boolean);
+    for (let i = 0; i < names.length; i += 50) {
+      try {
+        const pres = await getPresence(names.slice(i, i + 50));
+        setPresence((prev) => {
+          const next = { ...prev };
+          pres.data.forEach((p) => { next[p.username] = p.is_online; });
+          return next;
+        });
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  async function handleAddMembers(raw: string) {
+    if (!selectedSlug || !isOwner) return;
+    const names = raw.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+    if (names.length === 0) return;
+    setAddingMember(true);
+    setMemberError('');
+    try {
+      await addMembers(selectedSlug, names);
+      await refreshMembers(selectedSlug);
+      setAddMemberInput('');
+      toast(`Added ${names.length === 1 ? names[0] : `${names.length} people`}`);
+    } catch (err) {
+      setMemberError(parseApiError(err, 'Could not add members.').message);
+    } finally {
+      setAddingMember(false);
+    }
+  }
 
   useEffect(() => {
     if (tab !== 'disc') return;
@@ -1667,6 +1719,44 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
             )}
           </div>
         )}
+
+        {!inCall && selectedSlug && !isDirect && isOwner ? (
+          <div style={{ padding: '0 12px 12px' }}>
+            <label htmlFor="panelAddMember" style={{ display: 'block', marginBottom: 6 }}>
+              Add members by username
+            </label>
+            <input
+              id="panelAddMember"
+              className="in"
+              value={addMemberInput}
+              onChange={(e) => setAddMemberInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleAddMembers(addMemberInput);
+                }
+              }}
+              placeholder="e.g. alice, bob"
+              style={{ width: '100%' }}
+            />
+            <div className="acts" style={{ marginTop: 8 }}>
+              <button
+                id="panelAddMemberBtn"
+                type="button"
+                className="btn g"
+                disabled={addingMember || addMemberInput.trim() === ''}
+                onClick={() => void handleAddMembers(addMemberInput)}
+              >
+                {addingMember ? 'Adding…' : 'Add members'}
+              </button>
+            </div>
+            {memberError ? (
+              <p className="err" role="alert" style={{ marginTop: 8 }}>
+                {memberError}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
 
         {!inCall && selectedSlug ? (
           <div className="foot">

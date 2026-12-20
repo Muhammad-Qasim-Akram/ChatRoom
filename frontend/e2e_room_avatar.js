@@ -33,22 +33,38 @@ const PNG_BUF = Buffer.from(
   const pngPath = path.join(OUT, 'room-avatar.png');
   fs.writeFileSync(pngPath, PNG_BUF);
 
-  const username = 'rav_' + Date.now().toString(36);
-  const email = username + '@example.com';
+  const username0 = 'probe_mxvmuvx1';
   const password = 'Passw0rd!23';
 
-  let reg = await api('/auth/register', { username, email, password, password2: password });
-  if (reg.status !== 201) {
-    console.log('REGISTER_FAILED', reg.status, JSON.stringify(reg.data).slice(0, 400));
-    process.exit(2);
+  let token;
+  let refresh;
+  let profile;
+  let username = username0;
+
+  // Prefer a known account: registration is rate-limited (5/hour/IP) and
+  // repeated e2e runs exhaust the quota.
+  let lr = await api('/auth/login', { username: username0, password });
+  if (lr.status === 200) {
+    token = lr.data.access;
+    refresh = lr.data.refresh;
+    profile = await (await fetch(API + '/auth/profile', { headers: { Authorization: `Bearer ${token}` } })).json();
+  } else {
+    username = 'rav_' + Date.now().toString(36);
+    const email = username + '@example.com';
+    let reg = await api('/auth/register', { username, email, password, password2: password });
+    if (reg.status !== 201) {
+      console.log('REGISTER_FAILED', reg.status, JSON.stringify(reg.data).slice(0, 400));
+      process.exit(2);
+    }
+    let login = await api('/auth/login', { username, password });
+    if (login.status !== 200) {
+      console.log('LOGIN_FAILED', login.status, JSON.stringify(login.data).slice(0, 400));
+      process.exit(2);
+    }
+    token = login.data.access;
+    refresh = login.data.refresh;
+    profile = await (await fetch(API + '/auth/profile', { headers: { Authorization: `Bearer ${token}` } })).json();
   }
-  let login = await api('/auth/login', { username, password });
-  if (login.status !== 200) {
-    console.log('LOGIN_FAILED', login.status, JSON.stringify(login.data).slice(0, 400));
-    process.exit(2);
-  }
-  const token = login.data.access;
-  const profile = await (await fetch(API + '/auth/profile', { headers: { Authorization: `Bearer ${token}` } })).json();
 
   const roomName = 'Room Avatar ' + Date.now().toString(36);
   const created = await api('/chat/rooms', { name: roomName, type: 'public' }, token);
@@ -80,7 +96,7 @@ const PNG_BUF = Buffer.from(
       localStorage.setItem('refresh_token', refresh);
       localStorage.setItem('user', JSON.stringify(user));
     },
-    { access: token, refresh: login.data.refresh, user: profile }
+    { access: token, refresh, user: profile }
   );
   await page.goto(FE + '/rooms/' + encodeURIComponent(slug), { waitUntil: 'networkidle2' });
 
