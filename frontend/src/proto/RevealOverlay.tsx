@@ -224,7 +224,13 @@ export default function RevealOverlay({
       }
     };
 
-    Promise.all([document.fonts.load('700 190px "Bricolage Grotesque"'), document.fonts.ready]).then(start).catch(start);
+    Promise.all([
+      document.fonts.load('700 190px "Schibsted Grotesk"'),
+      document.fonts.load('700 190px "Bricolage Grotesque"'),
+      document.fonts.ready,
+    ])
+      .then(start)
+      .catch(start);
     window.addEventListener('resize', fit);
     window.addEventListener('keydown', onKey);
 
