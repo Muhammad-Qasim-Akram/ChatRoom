@@ -211,6 +211,39 @@ const PNG_BUF = Buffer.from(
   }, roomName);
   assert('SIDEBAR_SHOWS_ROOM_AVATAR', !!sideAvatar && /url\(/.test(sideAvatar) && !sideAvatar.includes('none'), sideAvatar);
 
+  // The sidebar list DTO must carry the avatar on its own (not only via the
+  // in-memory update from the save), so check the preview API and a reload.
+  const preview = await api('/chat/rooms/preview?limit=50', undefined, token);
+  const previewItem = (preview.data?.items ?? []).find((r) => r.slug === slug);
+  assert(
+    'API_LIST_ITEM_HAS_AVATAR',
+    !!previewItem && previewItem.avatar_url === fresh.avatar_url,
+    previewItem?.avatar_url ?? 'missing'
+  );
+
+  await page.reload({ waitUntil: 'networkidle2' });
+  await page.waitForFunction(() => !document.querySelector('.rv'), { timeout: 25000 });
+  await page.waitForFunction(
+    (name) => {
+      const h = document.querySelector('#rn');
+      return h && h.textContent === name;
+    },
+    { timeout: 15000 },
+    roomName
+  );
+  const sideAvatarAfterReload = await page.evaluate((roomName) => {
+    const btns = Array.from(document.querySelectorAll('button'));
+    const row = btns.find((b) => b.textContent && b.textContent.includes(roomName));
+    if (!row) return null;
+    const av = row.querySelector('.av');
+    return av ? getComputedStyle(av).backgroundImage : null;
+  }, roomName);
+  assert(
+    'SIDEBAR_AVATAR_AFTER_RELOAD',
+    !!sideAvatarAfterReload && /url\(/.test(sideAvatarAfterReload) && !sideAvatarAfterReload.includes('none'),
+    sideAvatarAfterReload
+  );
+
   assert('NO_PAGE_ERRORS', errors.length === 0, errors.slice(0, 2).join(' | '));
 
   await browser.close();

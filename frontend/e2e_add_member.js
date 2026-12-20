@@ -100,67 +100,137 @@ const BROWSER_PREDICATE = () => !document.querySelector('.rv');
       { timeout: 15000 },
       roomName
     );
-    await page.waitForFunction(() => !!document.getElementById('panelAddMember'), { timeout: 10000 });
+    await page.waitForFunction(() => !!document.getElementById('panelAddMemberBtn'), { timeout: 10000 });
   }
 
-  async function addViaUI(slug, roomName, useEnter) {
-    await loadRoom(slug, roomName);
-
-    const before = await listMembers(slug, owner.token);
-    assert('NOT_YET_MEMBER', !before.usernames.includes(invUsername), before.usernames.join(','));
-
-await page.$eval('#panelAddMember', (el, v) => {
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-    setter.call(el, v);
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-  }, invUsername);
-
-  if (useEnter) {
-    await page.focus('#panelAddMember');
-    await page.keyboard.press('Enter');
-  } else {
+  async function openPopup() {
     await page.click('#panelAddMemberBtn');
+    await page.waitForFunction(() => {
+      const d = document.getElementById('dAddMember');
+      return !!(d && d.open);
+    }, { timeout: 5000 });
   }
 
-  try {
-    await page.waitForFunction(
-      (name) => {
-        const input = document.getElementById('panelAddMember');
-        const text = document.querySelector('.plist')?.textContent ?? '';
-        return !!input && input.value === '' && text.toLowerCase().includes(name.toLowerCase());
-      },
-      { timeout: 15000 },
-      invUsername
-    );
+  async function closePopup() {
+    await page.waitForFunction(() => {
+      const d = document.getElementById('dAddMember');
+      return !!(d && !d.open);
+    }, { timeout: 5000 });
+  }
+
+  async function fillPopup(value) {
+    await page.$eval('#panelAddMember', (el, v) => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+      setter.call(el, v);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    }, value);
+  }
+
+  async function addViaConfirm() {
+    await openPopup();
+    // The text field lives only inside the popup, never in the panel.
+    assert('POPUP_OPENS_WITH_FIELD', !!(await page.$('#panelAddMember')));
+    await fillPopup(invUsername);
+    await page.click('#panelAddMemberConfirm');
+    try {
+      await page.waitForFunction(
+        (name) => {
+          const d = document.getElementById('dAddMember');
+          const text = document.querySelector('.plist')?.textContent ?? '';
+          return !!(d && !d.open) && text.toLowerCase().includes(name.toLowerCase());
+        },
+        { timeout: 15000 },
+        invUsername
+      );
       assert('MEMBER_LIST_SHOWS_INVITE', true);
     } catch {
-      const err = await page.$eval('.err', (el) => el.textContent).catch(() => '');
+      const err = await page.$eval('#dAddMember .err', (el) => el.textContent).catch(() => '');
       assert('MEMBER_LIST_SHOWS_INVITE', false, `err=${err || 'timeout'}`);
     }
-
-    const after = await listMembers(slug, owner.token);
-    assert('API_MEMBER_ADDED', after.usernames.includes(invUsername), after.usernames.join(','));
   }
 
-  // Room A: button click path.
-  const roomA = 'Add Mem ' + Date.now().toString(36);
+  // Room A: icon button opens popup; Add persists the member.
+  const roomA = 'Add Popup ' + Date.now().toString(36);
   const createdA = await api('/chat/rooms', { name: roomA, type: 'public' }, owner.token);
   if (createdA.status !== 201 || !createdA.data?.slug) {
     console.log('CREATE_ROOM_A_FAILED', createdA.status, JSON.stringify(createdA.data).slice(0, 400));
     process.exit(2);
   }
   console.log('ROOM_A', createdA.data.slug);
-  await addViaUI(createdA.data.slug, roomA, false);
+  await loadRoom(createdA.data.slug, roomA);
 
-  // Room B: Enter-key path in a fresh room.
-  const roomB = 'Add Enter ' + Date.now().toString(36);
+  const addBtn = await page.$('#panelAddMemberBtn');
+  const btnInfo = await page.evaluate(() => {
+    const b = document.getElementById('panelAddMemberBtn');
+    const input = document.getElementById('panelAddMember');
+    const dialog = document.getElementById('dAddMember');
+    const visible = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden';
+    };
+    return {
+      text: b ? b.textContent.trim() : null,
+      hasSvg: !!(b && b.querySelector('svg')),
+      dialogOpen: !!(dialog && dialog.open),
+      inputVisible: visible(input),
+      inputInDialog: !!input && input.closest('#dAddMember') === dialog,
+    };
+  });
+  assert('ADD_BUTTON_ICON_ONLY', !!addBtn && btnInfo.text === '' && btnInfo.hasSvg, JSON.stringify(btnInfo));
+  assert(
+    'NO_INLINE_FIELD_IN_PANEL',
+    !btnInfo.dialogOpen && !btnInfo.inputVisible && btnInfo.inputInDialog,
+    JSON.stringify(btnInfo)
+  );
+
+  const beforeA = await listMembers(createdA.data.slug, owner.token);
+  assert('NOT_YET_MEMBER', !beforeA.usernames.includes(invUsername), beforeA.usernames.join(','));
+
+  await addViaConfirm();
+
+  const afterA = await listMembers(createdA.data.slug, owner.token);
+  assert('API_MEMBER_ADDED', afterA.usernames.includes(invUsername), afterA.usernames.join(','));
+
+  // Room B: Cancel must not add; Enter must add.
+  const roomB = 'Add Cancel ' + Date.now().toString(36);
   const createdB = await api('/chat/rooms', { name: roomB, type: 'public' }, owner.token);
   if (createdB.status !== 201 || !createdB.data?.slug) {
     console.log('CREATE_ROOM_B_FAILED', createdB.status, JSON.stringify(createdB.data).slice(0, 400));
     process.exit(2);
   }
   console.log('ROOM_B', createdB.data.slug);
-  await addViaUI(createdB.data.slug, roomB, true);
+  await loadRoom(createdB.data.slug, roomB);
+
+  await openPopup();
+  await fillPopup(invUsername);
+  await page.click('#panelAddMemberCancel');
+  await closePopup();
+  const afterCancel = await listMembers(createdB.data.slug, owner.token);
+  assert('CANCEL_DOES_NOT_ADD', !afterCancel.usernames.includes(invUsername), afterCancel.usernames.join(','));
+
+  await openPopup();
+  await fillPopup(invUsername);
+  await page.focus('#panelAddMember');
+  await page.keyboard.press('Enter');
+  try {
+    await page.waitForFunction(
+      (name) => {
+        const d = document.getElementById('dAddMember');
+        const text = document.querySelector('.plist')?.textContent ?? '';
+        return !!(d && !d.open) && text.toLowerCase().includes(name.toLowerCase());
+      },
+      { timeout: 15000 },
+      invUsername
+    );
+    assert('ENTER_ADD_PERSISTS', true);
+  } catch {
+    assert('ENTER_ADD_PERSISTS', false, 'timeout');
+  }
+
+  const afterB = await listMembers(createdB.data.slug, owner.token);
+  assert('API_ENTER_ADDED', afterB.usernames.includes(invUsername), afterB.usernames.join(','));
 
   assert('NO_PAGE_ERRORS', errors.length === 0, errors.slice(0, 2).join(' | '));
 

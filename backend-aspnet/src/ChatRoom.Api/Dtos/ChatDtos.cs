@@ -220,6 +220,7 @@ public class RoomListItemDto
     public string Slug { get; set; } = "";
     public string Type { get; set; } = "public";
     public string? Description { get; set; }
+    public string AvatarUrl { get; set; } = "";
     public List<string> Tags { get; set; } = new();
     public DateTime CreatedAt { get; set; }
     public int MemberCount { get; set; }

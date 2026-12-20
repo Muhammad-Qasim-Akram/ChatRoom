@@ -211,6 +211,7 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
   const profileRef = useRef<HTMLDialogElement | null>(null);
   const reportRef = useRef<HTMLDialogElement | null>(null);
   const roomInfoRef = useRef<HTMLDialogElement | null>(null);
+  const addMemberDialogRef = useRef<HTMLDialogElement | null>(null);
   const roomFileRef = useRef<HTMLInputElement | null>(null);
   const [roomAvatarFile, setRoomAvatarFile] = useState<File | null>(null);
   const [roomAvatarPreview, setRoomAvatarPreview] = useState<string | null>(null);
@@ -593,22 +594,33 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
     }
   }, []);
 
-  async function handleAddMembers(raw: string) {
-    if (!selectedSlug || !isOwner) return;
+  async function handleAddMembers(raw: string): Promise<boolean> {
+    if (!selectedSlug || !isOwner) return false;
     const names = raw.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
-    if (names.length === 0) return;
+    if (names.length === 0) return false;
     setAddingMember(true);
     setMemberError('');
     try {
       await addMembers(selectedSlug, names);
       await refreshMembers(selectedSlug);
       setAddMemberInput('');
+      setMemberError('');
+      addMemberDialogRef.current?.close();
       toast(`Added ${names.length === 1 ? names[0] : `${names.length} people`}`);
+      return true;
     } catch (err) {
       setMemberError(parseApiError(err, 'Could not add members.').message);
+      return false;
     } finally {
       setAddingMember(false);
     }
+  }
+
+  function openAddMembers() {
+    setMemberError('');
+    setAddMemberInput('');
+    addMemberDialogRef.current?.showModal();
+    requestAnimationFrame(() => document.getElementById('panelAddMember')?.focus());
   }
 
   useEffect(() => {
@@ -1721,40 +1733,17 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
         )}
 
         {!inCall && selectedSlug && !isDirect && isOwner ? (
-          <div style={{ padding: '0 12px 12px' }}>
-            <label htmlFor="panelAddMember" style={{ display: 'block', marginBottom: 6 }}>
-              Add members by username
-            </label>
-            <input
-              id="panelAddMember"
-              className="in"
-              value={addMemberInput}
-              onChange={(e) => setAddMemberInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  void handleAddMembers(addMemberInput);
-                }
-              }}
-              placeholder="e.g. alice, bob"
-              style={{ width: '100%' }}
-            />
-            <div className="acts" style={{ marginTop: 8 }}>
-              <button
-                id="panelAddMemberBtn"
-                type="button"
-                className="btn g"
-                disabled={addingMember || addMemberInput.trim() === ''}
-                onClick={() => void handleAddMembers(addMemberInput)}
-              >
-                {addingMember ? 'Adding…' : 'Add members'}
-              </button>
-            </div>
-            {memberError ? (
-              <p className="err" role="alert" style={{ marginTop: 8 }}>
-                {memberError}
-              </p>
-            ) : null}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '0 12px 8px' }}>
+            <button
+              type="button"
+              id="panelAddMemberBtn"
+              className="ib"
+              aria-label="Add members"
+              title="Add members"
+              onClick={openAddMembers}
+            >
+              <Icon d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2M12 11a4 4 0 100-8 4 4 0 000 8M20 8v6M17 11h6" />
+            </button>
           </div>
         ) : null}
 
@@ -2050,6 +2039,55 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
             )}
           </>
         ) : null}
+      </dialog>
+
+      <dialog
+        id="dAddMember"
+        ref={addMemberDialogRef}
+        className="pcard"
+        aria-labelledby="dAddMember-t"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) addMemberDialogRef.current?.close();
+        }}
+        onClose={() => {
+          setAddMemberInput('');
+          setMemberError('');
+        }}
+      >
+        <h2 id="dAddMember-t">Add members</h2>
+        <p className="mu">Enter usernames separated by commas or spaces.</p>
+        <label htmlFor="panelAddMember" style={{ display: 'block', marginTop: 14 }}>
+          Username(s)
+        </label>
+        <input
+          id="panelAddMember"
+          className="in"
+          value={addMemberInput}
+          onChange={(e) => setAddMemberInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void handleAddMembers(addMemberInput);
+            }
+          }}
+          placeholder="e.g. alice, bob"
+          style={{ width: '100%', marginTop: 6 }}
+        />
+        {memberError ? <p className="err" role="alert" style={{ marginTop: 8 }}>{memberError}</p> : null}
+        <div className="acts" style={{ marginTop: 12 }}>
+          <button id="panelAddMemberCancel" type="button" className="btn" onClick={() => addMemberDialogRef.current?.close()}>
+            Cancel
+          </button>
+          <button
+            id="panelAddMemberConfirm"
+            type="button"
+            className="btn g"
+            disabled={addingMember || addMemberInput.trim() === ''}
+            onClick={() => void handleAddMembers(addMemberInput)}
+          >
+            {addingMember ? 'Adding…' : 'Add'}
+          </button>
+        </div>
       </dialog>
 
       <dialog
