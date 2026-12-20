@@ -39,7 +39,6 @@ const PNG_BUF = Buffer.from(
   let token;
   let refresh;
   let profile;
-  let username = username0;
 
   // Prefer a known account: registration is rate-limited (5/hour/IP) and
   // repeated e2e runs exhaust the quota.
@@ -49,7 +48,7 @@ const PNG_BUF = Buffer.from(
     refresh = lr.data.refresh;
     profile = await (await fetch(API + '/auth/profile', { headers: { Authorization: `Bearer ${token}` } })).json();
   } else {
-    username = 'rav_' + Date.now().toString(36);
+    const username = 'rav_' + Date.now().toString(36);
     const email = username + '@example.com';
     let reg = await api('/auth/register', { username, email, password, password2: password });
     if (reg.status !== 201) {
@@ -113,58 +112,56 @@ const PNG_BUF = Buffer.from(
   );
 
   const headerAvatar = '.mainhd button.avbtn';
-  // Predicate that runs IN THE BROWSER (do not pass a Node function here).
-  const roomInfoOpenBrowser = () => {
-    const d = document.getElementById('dRoomInfo');
-    return !!(d && d.open);
-  };
-  const isRoomInfoOpen = async () => page.evaluate(roomInfoOpenBrowser);
-
-  async function openRoomInfo() {
+  const settingsOpenBrowser = () => !!document.querySelector('#rs-name');
+  const openSettings = async () => {
     for (let i = 0; i < 6; i += 1) {
       await page.click(headerAvatar).catch(() => {});
       try {
-        await page.waitForFunction(roomInfoOpenBrowser, { timeout: 3000 });
+        await page.waitForFunction(settingsOpenBrowser, { timeout: 3000 });
         return true;
       } catch {
         await new Promise((r) => setTimeout(r, 600));
       }
     }
     return false;
-  }
+  };
 
-  assert('ROOM_INFO_OPENS_ON_HEADER_AVATAR', await openRoomInfo());
+  assert('ROOM_SETTINGS_OPENS_ON_HEADER_AVATAR', await openSettings());
 
-  const initialDesc = await page.$eval('#dRoomInfo', (d) => d.textContent.includes('no description yet'));
-  assert('ROOM_INFO_SHOWS_EMPTY_STATE', initialDesc);
+  const initialName = await page.$eval('#rs-name', (el) => el.value);
+  assert('RS_SHOWS_ROOM_NAME', initialName === roomName, initialName);
+  const initialAbout = await page.$eval('#rs-about', (el) => el.value);
+  assert('RS_SHOWS_EMPTY_DESCRIPTION', initialAbout === '', JSON.stringify(initialAbout));
 
   // Set a description (native setter so React's controlled input picks it up).
-  await page.$eval('#roomDesc', (el, v) => {
+  await page.$eval('#rs-about', (el, v) => {
     const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
     setter.call(el, v);
     el.dispatchEvent(new Event('input', { bubbles: true }));
   }, 'Automated room description for avatar test.');
 
-  const input = await page.$('#roomAvatarInput');
-  assert('ROOM_AVATAR_INPUT_PRESENT', !!input);
+  const input = await page.$('#rs-photo-input');
+  assert('RS_PHOTO_INPUT_PRESENT', !!input);
   await input.uploadFile(pngPath);
 
   await page.waitForFunction(
     () => {
-      const d = document.getElementById('dRoomInfo');
-      return !!d && d.textContent.includes('Remove photo');
+      const btn = document.getElementById('rs-remove');
+      return !!btn && !btn.disabled;
     },
     { timeout: 8000 }
   );
-  assert('ROOM_AVATAR_PREVIEW_READY', true);
+  assert('RS_PREVIEW_READY', true);
+  const blobImg = await page.$eval('.rs-ava img', (el) => el.src.startsWith('blob:')).catch(() => false);
+  assert('RS_PREVIEW_USES_BLOB', blobImg);
 
-  await page.click('#roomSaveBtn');
+  await page.click('#rs-save');
   let closed = false;
   try {
-    await page.waitForFunction(() => { const d = document.getElementById('dRoomInfo'); return !!(d && !d.open); }, { timeout: 15000 });
+    await page.waitForFunction(() => !document.querySelector('.rs-scrim'), { timeout: 20000 });
     closed = true;
   } catch {}
-  assert('ROOM_INFO_CLOSES_AFTER_SAVE', closed);
+  assert('RS_CLOSES_AFTER_SAVE', closed);
 
   // Verify persisted state via API.
   const fresh = await (await fetch(API + '/chat/rooms/' + encodeURIComponent(slug), {
@@ -180,28 +177,28 @@ const PNG_BUF = Buffer.from(
   for (let i = 0; i < 5 && !reopened; i += 1) {
     await page.click(headerAvatar).catch(() => {});
     try {
-      await page.waitForFunction(roomInfoOpenBrowser, { timeout: 4000 });
+      await page.waitForFunction(settingsOpenBrowser, { timeout: 4000 });
       reopened = true;
     } catch {
       await new Promise((r) => setTimeout(r, 500));
     }
   }
-  assert('ROOM_INFO_REOPENS_AFTER_SAVE', reopened);
-  const descVisible = await page.$eval('#dRoomInfo', (d) =>
-    d.textContent.includes('Automated room description for avatar test.')
-  );
-  assert('UI_DESCRIPTION_SHOWN', descVisible);
+  assert('ROOM_SETTINGS_REOPENS_AFTER_SAVE', reopened);
+  const descValue = await page.$eval('#rs-about', (el) => el.value);
+  assert('RS_UI_DESCRIPTION_SHOWN', descValue === 'Automated room description for avatar test.', descValue);
 
-  const avatarBg = await page.$eval('#dRoomInfo .phead .av', (el) => getComputedStyle(el).backgroundImage);
-  assert('UI_ROOM_AVATAR_RENDERED', /url\(/.test(avatarBg) && !avatarBg.includes('none'), avatarBg.slice(0, 120));
-  assert('UI_SHOWS_SERVER_AVATAR_NOT_BLOB', !avatarBg.includes('blob:'), avatarBg.slice(0, 120));
+  const avatarImg = await page.$('.rs-ava img').catch(() => null);
+  const avatarSrc = avatarImg ? await page.evaluate((el) => el.src, avatarImg) : '';
+  assert('RS_UI_ROOM_AVATAR_RENDERED', !!avatarImg && avatarSrc.startsWith('http'), avatarSrc.slice(0, 120));
+  assert('RS_SHOWS_SERVER_AVATAR_NOT_BLOB', !avatarSrc.includes('blob:'), avatarSrc.slice(0, 120));
 
-  const hasRemove = await page.evaluate(() =>
-    Array.from(document.querySelectorAll('#dRoomInfo button')).some((b) => b.textContent === 'Remove photo')
-  );
-  assert('OWNER_REMOVE_PHOTO_AVAILABLE', hasRemove);
+  const removeEnabled = await page.evaluate(() => {
+    const b = document.getElementById('rs-remove');
+    return !!b && !b.disabled;
+  });
+  assert('RS_REMOVE_AVAILABLE', removeEnabled);
 
-  // Sidebar reflects the new avatar after the in-modal save (list refreshed).
+  // Sidebar reflects the new avatar after the in-settings save (list refreshed).
   const sideAvatar = await page.evaluate((roomName) => {
     const btns = Array.from(document.querySelectorAll('button'));
     const row = btns.find((b) => b.textContent && b.textContent.includes(roomName));

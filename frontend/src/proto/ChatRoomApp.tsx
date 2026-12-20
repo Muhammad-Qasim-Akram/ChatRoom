@@ -48,6 +48,8 @@ import {
 import { uploadFile } from '../api/files';
 import { Avatar, hueFor, initials, useResolvedAvatar } from './Avatar';
 import { LogoMark, Wordmark } from './Brand';
+import PersonProfile from './PersonProfile';
+import RoomSettings from './RoomSettings';
 import { parseUtc } from '../utils/time';
 import Conversation from './Conversation';
 import { LiveCallStage, RingingGrid } from './CallGrid';
@@ -208,9 +210,9 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
   const createRef = useRef<HTMLDialogElement | null>(null);
   const confirmRef = useRef<HTMLDialogElement | null>(null);
   const settingsRef = useRef<HTMLDialogElement | null>(null);
-  const profileRef = useRef<HTMLDialogElement | null>(null);
   const reportRef = useRef<HTMLDialogElement | null>(null);
   const roomInfoRef = useRef<HTMLDialogElement | null>(null);
+  const [roomSettingsOpen, setRoomSettingsOpen] = useState(false);
   const addMemberDialogRef = useRef<HTMLDialogElement | null>(null);
   const roomFileRef = useRef<HTMLInputElement | null>(null);
   const [roomAvatarFile, setRoomAvatarFile] = useState<File | null>(null);
@@ -274,6 +276,7 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
   const resolvedRoomAvatar = useResolvedAvatar(
     roomAvatarPreview || (roomAvatarRemoved ? null : roomDetail?.avatar_url)
   );
+  const settingsPhotoUrl = useResolvedAvatar(roomDetail?.avatar_url);
 
   function resetRoomAvatarLocal() {
     if (roomAvatarPreview) URL.revokeObjectURL(roomAvatarPreview);
@@ -284,6 +287,10 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
 
   function openRoomInfo() {
     if (!selectedSlug || !roomDetail) return;
+    if (isOwner) {
+      setRoomSettingsOpen(true);
+      return;
+    }
     setRoomDescDraft(roomDetail.description ?? '');
     resetRoomAvatarLocal();
     setRoomSaveError('');
@@ -346,6 +353,55 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
     } finally {
       setRoomBusy(false);
     }
+  }
+
+  async function saveRoomSettings(next: {
+    name: string;
+    description: string;
+    photo: File | null;
+    removePhoto: boolean;
+  }) {
+    if (!selectedSlug || !roomDetail) throw new Error('Room not found');
+    let avatarFileId: number | undefined;
+    if (next.photo) {
+      const up = await uploadFile(next.photo, roomDetail.id);
+      avatarFileId = up.fileId;
+    }
+    const payload: {
+      name: string;
+      description: string | null;
+      avatar_file_id?: number | null;
+    } = {
+      name: next.name.trim(),
+      description: next.description.trim() || null,
+    };
+    if (avatarFileId !== undefined) payload.avatar_file_id = avatarFileId;
+    else if (next.removePhoto) payload.avatar_file_id = null;
+    const updated = (await updateRoom(selectedSlug, payload)).data;
+    setRoomDetail((prev) =>
+      prev
+        ? {
+            ...prev,
+            ...updated,
+            name: updated.name,
+            description: updated.description,
+            avatar_url: updated.avatar_url,
+          }
+        : prev
+    );
+    setRooms((prev) =>
+      prev.map((r) =>
+        r.slug === selectedSlug
+          ? {
+              ...r,
+              name: updated.name,
+              avatar_url: updated.avatar_url,
+              description: updated.description,
+            }
+          : r
+      )
+    );
+    toast('Room updated');
   }
 
   const openRoomBySlug = useCallback(
@@ -1095,6 +1151,19 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
         )
         .slice(0, 6)
     : [];
+  const inRoomText = profileMember
+    ? `${profileMember.role === 'owner' ? 'Room creator' : 'Member'}${profileMember.joined_at ? ` · joined ${fmtWhen(profileMember.joined_at)}` : ''}`
+    : undefined;
+  const profileStatusText =
+    shownProfileOnline === undefined
+      ? ''
+      : shownProfileOnline
+        ? 'Online'
+        : profileDetails?.last_seen &&
+            profileDetails.last_seen !== '0001-01-01T00:00:00' &&
+            profileDetails.last_seen !== '0001-01-01T00:00:00Z'
+          ? `Last seen ${fmtWhen(profileDetails.last_seen)}`
+          : 'Away';
 
   const handleProfileChange = useCallback((p: UserProfileDto) => setMyProfile(p), []);
   const handleSettingsLoaded = useCallback((s: UserSettingsDto) => setUserSettings(s), []);
@@ -1107,7 +1176,6 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
   function openProfile(username: string, display?: string, avatarUrl?: string | null) {
     setProfileDetails(null);
     setProfileTarget({ username, display, avatar_url: avatarUrl ?? null });
-    if (!profileRef.current?.open) profileRef.current?.showModal();
   }
 
   useEffect(() => {
@@ -1139,7 +1207,7 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
 
   const handleProfileMessage = async () => {
     if (!profileTarget) return;
-    profileRef.current?.close();
+    setProfileTarget(null);
     if (profileContactData) {
       await messageContact(profileContactData);
       return;
@@ -1157,7 +1225,7 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
     if (!profileTarget) return;
     const targetUsername = profileTarget.username;
     const targetName = shownProfileName || targetUsername;
-    profileRef.current?.close();
+    setProfileTarget(null);
     if (blockedUsers.includes(targetUsername)) {
       confirmWith({
         title: `Unblock ${targetName}?`,
@@ -1199,7 +1267,7 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
     setReportTarget(profileTarget.username);
     setReportReason('spam');
     setReportDetails('');
-    profileRef.current?.close();
+    setProfileTarget(null);
     if (!reportRef.current?.open) reportRef.current?.showModal();
   };
 
@@ -1811,117 +1879,36 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
         }}
       />
 
-      <dialog
-        ref={profileRef}
-        className="pcard"
-        aria-labelledby="pcard-t"
-        onClick={(e) => {
-          if (e.target === e.currentTarget) profileRef.current?.close();
-        }}
-      >
-        {profileTarget ? (
-          <>
-            <div className="phead">
-              <Avatar name={shownProfileName} imageUrl={shownProfileAvatar} online={shownProfileOnline} className="big" />
-              <div>
-                <h2 id="pcard-t">{shownProfileName}</h2>
-                <p className="mu">
-                  @{profileTarget.username}
-                  {isSelfProfile ? ' (you)' : ''}
-                </p>
-                <p className="mu">
-                  {shownProfileOnline === undefined
-                    ? ''
-                    : shownProfileOnline
-                      ? 'Online'
-                      : profileDetails?.last_seen && profileDetails.last_seen !== '0001-01-01T00:00:00'
-                        ? `Last seen ${fmtWhen(profileDetails.last_seen)}`
-                        : 'Away'}
-                </p>
-              </div>
-              <button
-                type="button"
-                className="ib"
-                style={{ marginLeft: 'auto' }}
-                aria-label="Close profile"
-                onClick={() => profileRef.current?.close()}
-              >
-                <Icon d="M18 6 6 18M6 6l12 12" />
-              </button>
-            </div>
-            {profileDetails?.bio ? <p style={{ marginTop: 12 }}>{profileDetails.bio}</p> : null}
-            {isBlockedProfile ? (
-              <div className="blockedbar" role="status" style={{ marginTop: 12, marginBottom: 4 }}>
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <circle cx="12" cy="12" r="9" />
-                  <path d="M12 7.5v6M12 16.2v.1" />
-                </svg>
-                <span>You blocked this contact. They can’t send you messages or invites, and you can’t message them.</span>
-              </div>
-            ) : null}
-            {profileMember ? (
-              <div className="psec">
-                <h3>In this room</h3>
-                <p className="mu">
-                  {profileMember.role === 'owner' ? 'Room creator' : 'Member'}
-                  {profileMember.joined_at ? ` · joined ${fmtWhen(profileMember.joined_at)}` : ''}
-                </p>
-              </div>
-            ) : null}
-            {sharedRooms.length > 0 ? (
-              <div className="psec">
-                <h3>Rooms together</h3>
-                {sharedRooms.map((r) => (
-                  <button
-                    key={r.slug}
-                    type="button"
-                    className="prow"
-                    onClick={() => {
-                      profileRef.current?.close();
-                      openRoomBySlug(r.slug);
-                    }}
-                  >
-                    <Avatar name={roomDisplayName(r)} imageUrl={r.peer?.avatar_url} />
-                    <span>{roomDisplayName(r)}</span>
-                  </button>
-                ))}
-              </div>
-            ) : null}
-            <div className="acts">
-              {isSelfProfile ? (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    profileRef.current?.close();
-                    openSettings();
-                  }}
-                >
-                  Edit profile
-                </button>
-              ) : (
-                <button type="button" className="btn" disabled={isBlockedProfile} onClick={() => void handleProfileMessage()}>
-                  Message
-                </button>
-              )}
-            </div>
-            {isSelfProfile ? null : (
-              <div className="acts" style={{ marginTop: 8 }}>
-                <button type="button" className="btn g" onClick={openReportForProfile}>
-                  Report
-                </button>
-                <button
-                  type="button"
-                  className={`btn${isBlockedProfile ? ' g' : ' x'}`}
-                  onClick={handleBlockToggle}
-                >
-                  {isBlockedProfile ? 'Unblock' : 'Block'}
-                </button>
-              </div>
-            )}
-          </>
-        ) : null}
-      </dialog>
+{profileTarget ? (
+        <PersonProfile
+          username={profileTarget.username}
+          displayName={shownProfileName}
+          avatarUrl={shownProfileAvatar}
+          online={shownProfileOnline}
+          statusText={profileStatusText}
+          bio={profileDetails?.bio}
+          isSelf={isSelfProfile}
+          isBlocked={isBlockedProfile}
+          inRoomText={inRoomText}
+          sharedRooms={sharedRooms.map((r) => ({
+            slug: r.slug,
+            name: roomDisplayName(r),
+            avatarUrl: r.peer?.avatar_url || r.avatar_url || undefined,
+          }))}
+          onClose={() => setProfileTarget(null)}
+          onMessage={handleProfileMessage}
+          onToggleBlock={handleBlockToggle}
+          onReport={openReportForProfile}
+          onEditProfile={() => {
+            setProfileTarget(null);
+            openSettings();
+          }}
+          onOpenRoom={(slug) => {
+            setProfileTarget(null);
+            openRoomBySlug(slug);
+          }}
+        />
+      ) : null}
 
       <dialog
         id="dRoomInfo"
@@ -2040,6 +2027,20 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
           </>
         ) : null}
       </dialog>
+
+      {roomSettingsOpen && roomDetail && isOwner ? (
+        <RoomSettings
+          room={{
+            name: roomDetail.name,
+            description: roomDetail.description ?? '',
+            isPublic: roomDetail.type === 'public',
+            memberCount: roomDetail.members_count,
+            photoUrl: settingsPhotoUrl ?? '',
+          }}
+          onSave={saveRoomSettings}
+          onClose={() => setRoomSettingsOpen(false)}
+        />
+      ) : null}
 
       <dialog
         id="dAddMember"
