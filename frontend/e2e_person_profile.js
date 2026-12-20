@@ -30,6 +30,7 @@ async function loginKnown(username, password) {
 }
 
 const BROWSER_PREDICATE = () => !document.querySelector('.rv');
+const AVATAR_DATA_URL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
@@ -93,6 +94,26 @@ const BROWSER_PREDICATE = () => !document.querySelector('.rv');
       /view robot profile/i.test(b.getAttribute('aria-label') || '')
     );
   await page.waitForFunction(robotAvatar, { timeout: 15000 });
+  await page.setRequestInterception(true);
+  page.on('request', (req) => {
+    if (req.method() === 'GET' && req.url().includes('/chat/profile/robot')) {
+      req.respond({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        body: JSON.stringify({
+          username: 'robot',
+          display_name: 'Robot',
+          bio: 'MOCKED AVATAR PROFILE',
+          avatar_url: AVATAR_DATA_URL,
+          is_online: true,
+          last_seen: '2026-12-20T11:12:15.535107Z',
+        }),
+      });
+      return;
+    }
+    req.continue();
+  });
   await page.evaluate(() => {
     const b = Array.from(document.querySelectorAll('button.avbtn')).find((x) =>
       /view robot profile/i.test(x.getAttribute('aria-label') || '')
@@ -106,6 +127,7 @@ const BROWSER_PREDICATE = () => !document.querySelector('.rv');
   };
   await page.waitForFunction(profileCard, { timeout: 15000 });
   assert('PROFILE_CARD_OPENS', true);
+  await page.waitForFunction(() => !!document.querySelector('.up-card .up-bio'), { timeout: 5000 });
 
   const cardInfo = await page.evaluate(() => {
     const c = document.querySelector('.up-card');
@@ -115,16 +137,69 @@ const BROWSER_PREDICATE = () => !document.querySelector('.rv');
       heading: c.querySelector('.up-name')?.textContent ?? '',
       text: c.textContent ?? '',
       actions,
+      kickIcon: !!c.querySelector('.up-kick'),
+      kickText: c.querySelector('.up-kick')?.textContent.trim() ?? '',
+      kickSvg: !!c.querySelector('.up-kick svg'),
       oldProfile: !!c.querySelector('.phead'),
       newShell: !!c.querySelector('.up-top') && !!c.querySelector('.up-foot'),
     };
   });
   assert('PROFILE_HEADING', !!cardInfo && cardInfo.heading === 'Robot', cardInfo?.heading);
   assert('PROFILE_SHOWS_USERNAME', !!cardInfo && cardInfo.text.includes('@robot'));
+
+  const layout = await page.evaluate(() => {
+    const card = document.querySelector('.up-card');
+    const top = card?.querySelector('.up-top');
+    const id = card?.querySelector('.up-id');
+    const bio = card?.querySelector('.up-bio');
+    const name = card?.querySelector('.up-name');
+    const handle = card?.querySelector('.up-handle');
+    const avatar = card?.querySelector('.up-ava');
+    const cs = top ? getComputedStyle(top) : null;
+    const broken = card
+      ? [...card.querySelectorAll('img')].filter((i) => (i.getAttribute('src') || '').includes('/api/files/avatars')).length
+      : 0;
+    return {
+      avatarClass: avatar?.className ?? null,
+      avatarBg: avatar ? getComputedStyle(avatar).backgroundImage : null,
+      broken,
+      topDirection: cs?.flexDirection,
+      topAlign: cs?.alignItems,
+      topText: cs?.textAlign,
+      hasId: !!id,
+      bioAlign: bio ? getComputedStyle(bio).textAlign : null,
+      nameAlign: name ? getComputedStyle(name).textAlign : null,
+      handleAlign: handle ? getComputedStyle(handle).textAlign : null,
+      hasStatus: !!card?.querySelector('.up-status'),
+      hasDot: !!card?.querySelector('.up-dot'),
+      cardText: card?.textContent ?? '',
+    };
+  });
+  assert(
+    'PROFILE_AVATAR_IMAGE',
+    !!layout.avatarBg && layout.avatarBg.includes('data:image/png'),
+    String(layout.avatarBg).slice(0, 120)
+  );
+  assert(
+    'PROFILE_AVATAR_COMPONENT',
+    !!layout.avatarClass && layout.avatarClass.includes('av') && layout.avatarClass.includes('up-ava') && layout.broken === 0,
+    JSON.stringify({ avatarClass: layout.avatarClass, broken: layout.broken })
+  );
+  assert(
+    'PROFILE_LEFT_ALIGNED',
+    layout.topDirection === 'row' && layout.topAlign === 'flex-start' && layout.topText === 'left' &&
+      layout.hasId && layout.bioAlign === 'left' && layout.nameAlign === 'left' && layout.handleAlign === 'left',
+    JSON.stringify(layout)
+  );
+  assert(
+    'PROFILE_NO_STATUS',
+    !layout.hasStatus && !layout.hasDot && !/online|offline/i.test(layout.cardText),
+    JSON.stringify({ hasStatus: layout.hasStatus, hasDot: layout.hasDot, text: layout.cardText.slice(0, 120) })
+  );
   assert('PROFILE_NEW_DESIGN', !!cardInfo && cardInfo.newShell && !cardInfo.oldProfile);
   assert(
     'PROFILE_ACTIONS',
-    !!cardInfo && ['Message', 'Kick'].every((t) => cardInfo.actions.includes(t)),
+    !!cardInfo && cardInfo.actions.includes('Message') && cardInfo.kickIcon && cardInfo.kickText === '' && cardInfo.kickSvg,
     (cardInfo?.actions || []).join(' | ')
   );
 
@@ -137,7 +212,7 @@ const BROWSER_PREDICATE = () => !document.querySelector('.rv');
   );
   assert(
     'PROFILE_MENU_ACTIONS',
-    !!menuInfo && ['Report', 'Block Robot'].every((t) => menuInfo.includes(t)),
+    !!menuInfo && ['Report', 'Block Robot'].every((t) => menuInfo.includes(t)) && !menuInfo.includes('Kick Robot'),
     (menuInfo || []).join(' | ')
   );
   await page.evaluate(() => {

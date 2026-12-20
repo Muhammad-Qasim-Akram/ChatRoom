@@ -271,6 +271,17 @@ const BROWSER_PREDICATE = () => !document.querySelector('.rv');
   );
   assert('ADD_BUTTON_ACCENT', btnInfo.iconStroke !== 'none', String(btnInfo.iconStroke));
 
+  const footOrder = await page.evaluate(() => {
+    const foot = [...document.querySelectorAll('.foot')].find((f) => (f.textContent || '').includes('Leave'));
+    return foot ? [...foot.children].map((el) => el.getAttribute('aria-label') || (el.textContent || '').trim()) : [];
+  });
+  assert('FOOTER_ADD_BETWEEN', footOrder[0] === 'Leave' && footOrder[1] === 'Add members' && footOrder[2] === 'Delete', footOrder.join('>'));
+
+  await page.hover('#panelAddMemberBtn');
+  await new Promise((r) => setTimeout(r, 350));
+  const hoverBg = await page.$eval('#panelAddMemberBtn', (el) => getComputedStyle(el).backgroundColor);
+  assert('ADD_MEMBERS_HOVER_RED', hoverBg === 'rgb(196, 69, 47)', hoverBg);
+
   const beforeA = await listMembers(createdA.data.slug, owner.token);
   assert('NOT_YET_MEMBER', !beforeA.usernames.includes(invUsername), beforeA.usernames.join(','));
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import "./user-profile.css";
+import { Avatar } from "./Avatar";
 
 interface ProfileUser {
   name: string;
@@ -37,21 +38,6 @@ interface Props {
   onEditProfile?: () => void;
   onOpenRoom: (room: ProfileRoom) => void;
   onKick?: () => void;
-}
-
-const initials = (n: string) => {
-  const w = (n || "?").trim().split(/\s+/);
-  return (w.length > 1 ? w[0][0] + w[1][0] : w[0].slice(0, 2)).toUpperCase();
-};
-const TINTS = ["#dd8fb0", "#1f6b73", "#d96b43", "#5b3f7a", "#c08a1c"];
-const tint = (s: string) => TINTS[String(s).split("").reduce((a, c) => a + c.charCodeAt(0), 0) % TINTS.length];
-
-function Avatar({ name, url, cls, size }: { name: string; url?: string | null; cls?: string; size?: number }) {
-  return (
-    <div className={cls} style={{ background: tint(name), ...(size ? { width: size, height: size } : null) }}>
-      {url ? <img src={url} alt="" /> : initials(name)}
-    </div>
-  );
 }
 
 export default function UserProfile({
@@ -117,16 +103,13 @@ export default function UserProfile({
 
         <div className="up-body">
           <div className="up-top">
-            <div style={{ position: "relative" }}>
-              <Avatar name={user.name} url={user.photoUrl} cls="up-ava" />
-              <span className={"up-dot" + (user.online ? " on" : "")} />
+            <Avatar name={user.name} imageUrl={user.photoUrl} className="up-ava" />
+            <div className="up-id">
+              <h2 className="up-name">{user.name}</h2>
+              <div className="up-handle">@{user.username}</div>
+              {user.bio ? <p className="up-bio">{user.bio}</p> : null}
             </div>
-            <h2 className="up-name">{user.name}</h2>
-            <div className="up-handle">@{user.username}</div>
-            <span className={"up-status" + (user.online ? " on" : "")}><i />{user.online ? "Online" : user.lastSeen || "Offline"}</span>
           </div>
-
-          {user.bio && <p className="up-bio">{user.bio}</p>}
 
           {membership && (
             <div className="up-facts">
@@ -142,7 +125,7 @@ export default function UserProfile({
                 {shown.map((r) => (
                   <li key={r.id}>
                     <button className="up-row" onClick={() => onOpenRoom(r)}>
-                      <Avatar name={r.name} url={r.photoUrl} cls="up-mini" />
+                      <Avatar name={r.name} imageUrl={r.photoUrl} className="up-mini" />
                       <span className="up-rt"><b>{r.kind === "dm" ? "Direct messages" : r.name}</b><small>{r.kind === "dm" ? "Your private chat" : "Room"}</small></span>
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 6l6 6-6 6" /></svg>
                     </button>
@@ -160,14 +143,25 @@ export default function UserProfile({
           ) : (
             <button className="up-pill up-go" onClick={onMessage}>Message</button>
           )}
-          {canKick && onKick ? <button className="up-pill up-ghost" onClick={onKick}>Kick</button> : null}
+          {canKick && onKick ? (
+            <button
+              type="button"
+              className="up-kick"
+              onClick={onKick}
+              aria-label={`Kick ${user.name}`}
+              title={`Kick ${user.name}`}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
+              </svg>
+            </button>
+          ) : null}
           <button ref={kebab} className="up-pill up-kebab" aria-label="More actions" aria-haspopup="menu" aria-expanded={menu} onMouseDown={(e) => e.stopPropagation()} onClick={() => setMenu((m) => !m)}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
           </button>
           {menu && (
             <div className="up-menu" role="menu" onMouseDown={(e) => e.stopPropagation()}>
               <button role="menuitem" autoFocus onClick={() => { setMenu(false); onReport(user); }}>Report</button>
-              {canKick && onKick ? <button role="menuitem" className="bad" onClick={() => { setMenu(false); onKick(); }}>Kick {firstName}</button> : null}
               <button role="menuitem" className={isBlocked ? "" : "bad"} onClick={startBlock}>
                 {isBlocked ? `Unblock ${firstName}` : `Block ${firstName}`}
               </button>

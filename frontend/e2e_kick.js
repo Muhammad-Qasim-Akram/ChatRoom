@@ -141,7 +141,7 @@ const BROWSER_PREDICATE = () => !document.querySelector('.rv');
     await page.waitForSelector('.up-card', { state: 'visible', timeout: 5000 });
     const profileKick = await page.evaluate(() => {
       const card = document.querySelector('.up-card');
-      const btn = [...(card?.querySelectorAll('button') ?? [])].find((b) => (b.textContent || '').trim() === 'Kick');
+      const btn = card?.querySelector('.up-kick');
       if (!btn) return false;
       btn.click();
       return true;

@@ -1839,26 +1839,23 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
           </div>
         )}
 
-        {!inCall && selectedSlug && !isDirect && isOwner ? (
-          <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '0 12px 8px' }}>
-            <button
-              type="button"
-              id="panelAddMemberBtn"
-              className="ib addbtn"
-              aria-label="Add members"
-              title="Add members"
-              onClick={openAddMembers}
-            >
-              <UserPlusIcon />
-            </button>
-          </div>
-        ) : null}
-
         {!inCall && selectedSlug ? (
           <div className="foot">
             <button type="button" className="btn g" style={{ flex: 1 }} onClick={handleLeave}>
               Leave
             </button>
+            {!isDirect && isOwner ? (
+              <button
+                type="button"
+                id="panelAddMemberBtn"
+                className="ib addmem"
+                aria-label="Add members"
+                title="Add members"
+                onClick={openAddMembers}
+              >
+                <UserPlusIcon />
+              </button>
+            ) : null}
             {!isDirect && isOwner ? (
               <button type="button" className="btn x" onClick={handleDelete}>
                 Delete

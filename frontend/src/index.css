@@ -38,6 +38,8 @@ h1,h2,h3,.d{font-family:'Bricolage Grotesque',Figtree,sans-serif}
 .hd.mainhd{padding:9px 16px}
 .ib{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;border:1px solid color-mix(in srgb,var(--mu) 45%,transparent);position:relative;flex:none;transition:transform .2s,background .2s}
 .ib:hover{background:color-mix(in srgb,var(--mu) 22%,transparent)}.ib:active{transform:scale(.9)}
+.ib.addmem{background:var(--card);color:var(--tx);border:1px solid var(--ln)}
+.ib.addmem:hover{background:#c4452f;color:#fff;border-color:#c4452f}
 .ib:disabled{opacity:.45;cursor:default}.ib:disabled:hover{background:transparent}
 .ib svg,.ico{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .bd{position:absolute;top:-4px;right:-4px;min-width:18px;height:18px;border-radius:9px;background:var(--acc);color:var(--oa);font-size:11px;font-weight:600;display:grid;place-items:center}
