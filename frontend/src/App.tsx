@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './theme/ThemeContext';
@@ -6,6 +6,7 @@ import { UserRealtimeProvider } from './context/UserRealtimeContext';
 import { LogoDefs, LogoMark, Wordmark } from './proto/Brand';
 import AuthScreen from './proto/AuthScreen';
 import ChatRoomApp from './proto/ChatRoomApp';
+import RevealOverlay from './proto/RevealOverlay';
 
 function PrototypeSplash() {
   return (
@@ -47,46 +48,66 @@ function ResetScreen() {
   return <AuthScreen mode="reset" token={tokenFromLocation()} />;
 }
 
+type Phase = 'intro' | 'outro' | 'app';
+
 function AppRoutes() {
   const { user, loading } = useAuth();
+  const [phase, setPhase] = useState<Phase>('intro');
+  const userIdRef = useRef<number | null>(null);
 
-  if (loading) {
-    return (
-      <>
-        <LogoDefs />
-        <PrototypeSplash />
-      </>
-    );
-  }
+  const done = useCallback(() => {
+    setPhase((p) => (p === 'intro' ? 'outro' : p));
+  }, []);
+
+  useEffect(() => {
+    const id = user?.id ?? null;
+    if (!id) {
+      userIdRef.current = null;
+      setPhase('intro');
+      return;
+    }
+    if (userIdRef.current && userIdRef.current !== id) setPhase('intro');
+    userIdRef.current = id;
+  }, [user]);
+
+  useEffect(() => {
+    if (phase !== 'outro') return;
+    const t = window.setTimeout(() => setPhase('app'), 420);
+    return () => window.clearTimeout(t);
+  }, [phase]);
+
+  const showReveal = !!user && (phase === 'intro' || phase === 'outro');
+  const entering = phase !== 'intro';
 
   return (
     <>
       <LogoDefs />
-      <Routes>
-        {!user ? (
-          <>
-            <Route path="/complete-signup" element={<CompleteScreen />} />
-            <Route path="/signup/complete" element={<CompleteScreen />} />
-            <Route path="/reset-password" element={<ResetScreen />} />
-            <Route path="/login" element={<AuthScreen mode="login" token="" />} />
-            <Route path="/signup" element={<AuthScreen mode="signup" token="" />} />
-            <Route path="/register" element={<Navigate to="/signup" replace />} />
-            <Route path="/forgot-password" element={<AuthScreen mode="forgot" token="" />} />
-            <Route path="/" element={<Navigate to="/login" replace />} />
-            <Route path="*" element={<Navigate to="/login" replace />} />
-          </>
-        ) : (
-          <>
-            <Route path="/complete-signup" element={<CompleteScreen />} />
-            <Route path="/signup/complete" element={<CompleteScreen />} />
-            <Route path="/reset-password" element={<ResetScreen />} />
-            <Route path="/" element={<Navigate to="/rooms" replace />} />
-            <Route path="/rooms" element={<ChatRoomApp />} />
-            <Route path="/rooms/:slug" element={<ChatRoomApp />} />
-            <Route path="*" element={<Navigate to="/rooms" replace />} />
-          </>
-        )}
-      </Routes>
+      {user ? (
+        <Routes>
+          <Route path="/complete-signup" element={<CompleteScreen />} />
+          <Route path="/signup/complete" element={<CompleteScreen />} />
+          <Route path="/reset-password" element={<ResetScreen />} />
+          <Route path="/" element={<Navigate to="/rooms" replace />} />
+          <Route path="/rooms" element={<ChatRoomApp entering={entering} />} />
+          <Route path="/rooms/:slug" element={<ChatRoomApp entering={entering} />} />
+          <Route path="*" element={<Navigate to="/rooms" replace />} />
+        </Routes>
+      ) : loading ? (
+        <PrototypeSplash />
+      ) : (
+        <Routes>
+          <Route path="/complete-signup" element={<CompleteScreen />} />
+          <Route path="/signup/complete" element={<CompleteScreen />} />
+          <Route path="/reset-password" element={<ResetScreen />} />
+          <Route path="/login" element={<AuthScreen mode="login" token="" />} />
+          <Route path="/signup" element={<AuthScreen mode="signup" token="" />} />
+          <Route path="/register" element={<Navigate to="/signup" replace />} />
+          <Route path="/forgot-password" element={<AuthScreen mode="forgot" token="" />} />
+          <Route path="/" element={<Navigate to="/login" replace />} />
+          <Route path="*" element={<Navigate to="/login" replace />} />
+        </Routes>
+      )}
+      {showReveal ? <RevealOverlay onDone={done} leaving={phase === 'outro'} /> : null}
     </>
   );
 }

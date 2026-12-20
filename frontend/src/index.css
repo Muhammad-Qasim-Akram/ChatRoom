@@ -516,7 +516,37 @@ dialog.pcard{width:min(370px,92vw)}
  .sub{gap:8px}
 }
 @media(max-width:480px){
- .mstack{display:none}
- .mnav button{padding:10px 12px;font-size:13.5px}
- .vn{min-width:0;width:min(270px,100%)}
+  .mstack{display:none}
+  .mnav button{padding:10px 12px;font-size:13.5px}
+  .vn{min-width:0;width:min(270px,100%)}
 }
+/* post-login logo reveal (port of the standalone reveal) */
+.rv{position:fixed;inset:0;z-index:2147483000;background:#171415;overflow:hidden}
+.rv *{box-sizing:border-box;margin:0}
+.rv,#replay{font-family:'Schibsted Grotesk','Bricolage Grotesque',system-ui,sans-serif}
+.rv :focus-visible{outline:3px solid #f49a5c;outline-offset:3px}
+.rv #stage{position:fixed;left:50%;top:50%;width:1920px;height:1080px;transform-origin:center;background:#171415;overflow:hidden}
+.rv #cam{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:960px 540px;will-change:transform}
+.rv #cam>*{position:absolute}
+.rv #paper{left:50%;top:50%;width:2400px;height:2400px;margin:-1200px 0 0 -1200px;border-radius:50%;background:#f5f7f5;transform:scale(0);will-change:transform}
+.rv #pill{width:300px;height:120px;border-radius:60px;background:#2e292a;left:0;top:0}
+.rv .d{width:44px;height:44px;border-radius:50%;left:0;top:0}
+.rv #ring{width:60px;height:60px;border-radius:50%;border:2px solid #f49a5c;opacity:0}
+.rv #mark{left:0;top:0;width:190px;height:190px;cursor:pointer}
+.rv #mi{position:absolute;inset:0;transition:transform .45s cubic-bezier(.34,1.56,.64,1)}
+.rv #mark:hover #mi{transform:scale(1.09) rotate(-7deg)}
+.rv #mark:active #mi{transform:scale(.93);transition-duration:.12s}
+.rv #mi svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.rv #bsvg{transform-origin:50% 49%;transform:scale(0)}
+.rv #word{display:flex;font-size:190px;line-height:190px;font-weight:700;letter-spacing:-.035em;white-space:nowrap}
+.rv .lt{display:block;overflow:hidden;padding:.14em .01em .2em;margin:-.14em 0 -.2em}
+.rv .lt i{display:block;font-style:normal;will-change:transform,opacity}
+.rv .e{width:26px;height:26px;border-radius:50%;left:0;top:0}
+.rv #replay{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);border:0;border-radius:999px;background:#221e1f;color:#fff;font:600 15px 'Schibsted Grotesk','Bricolage Grotesque',system-ui;padding:11px 22px;cursor:pointer;opacity:0;transition:opacity .3s}
+.rv #replay:hover,.rv #replay:focus-visible{opacity:1}
+.rv.done #replay{opacity:.8}
+.rv.cap #replay{display:none}
+.rv.leaving{opacity:0;transition:opacity .3s}
+.app-enter{animation:appUp .7s cubic-bezier(.22,.9,.28,1) backwards}
+@keyframes appUp{from{opacity:0;transform:translate3d(0,100%,0)}to{opacity:1;transform:translate3d(0,0,0)}}
+@media (prefers-reduced-motion: reduce){.app-enter{animation:none}}

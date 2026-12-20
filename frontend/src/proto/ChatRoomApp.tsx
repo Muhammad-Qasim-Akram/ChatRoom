@@ -130,7 +130,7 @@ const Icon = ({ d }: { d: string }) => (
   </svg>
 );
 
-export default function ChatRoomApp() {
+export default function ChatRoomApp({ entering = false }: { entering?: boolean }) {
   const navigate = useNavigate();
   const location = useLocation();
   const { user, logout } = useAuth();
@@ -1058,7 +1058,7 @@ export default function ChatRoomApp() {
   };
 
   return (
-    <div className={`app${collapsed ? ' col' : ''}${rightClosed ? ' rclosed' : ''}`}>
+    <div className={`app${collapsed ? ' col' : ''}${rightClosed ? ' rclosed' : ''}${entering ? ' app-enter' : ''}`}>
       <section
         id="left"
         className={`pane${leftOpen ? ' o' : ''}`}
