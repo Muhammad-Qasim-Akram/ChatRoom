@@ -116,6 +116,13 @@ public class RoomConfiguration : IEntityTypeConfiguration<Room>
         // Step 3: Description and tags
         b.Property(r => r.Description).HasColumnName("description").HasMaxLength(200);
         b.Property(r => r.Tags).HasColumnName("tags"); // Comma-separated, unbounded but validated in app
+        b.Property(r => r.AvatarFileId).HasColumnName("avatar_file_id");
+
+        // Room avatar → stored_files (SetNull so removing the avatar clears the column).
+        b.HasOne(r => r.AvatarFile)
+            .WithMany()
+            .HasForeignKey(r => r.AvatarFileId)
+            .OnDelete(DeleteBehavior.SetNull);
         
         // Step 3: Last message tracking
         b.Property(r => r.LastMessageId).HasColumnName("last_message_id");

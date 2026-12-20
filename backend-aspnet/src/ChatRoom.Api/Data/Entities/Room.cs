@@ -30,6 +30,10 @@ public class Room
     public string? Description { get; set; }
     public string? Tags { get; set; } // Comma-separated lowercase tags, stored as text
 
+    // Room avatar: creator-set image (stored_files id), served from /api/files/avatars/{id}.
+    public long? AvatarFileId { get; set; } // "avatar_file_id" FK to stored_files
+    public StoredFile? AvatarFile { get; set; }
+
     // Step 3: Last message tracking for efficient room list sorting and previews
     public long? LastMessageId { get; set; }
     public DateTime? LastMessageAt { get; set; }

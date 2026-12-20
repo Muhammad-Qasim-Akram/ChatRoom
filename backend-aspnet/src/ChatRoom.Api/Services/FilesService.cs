@@ -396,8 +396,9 @@ public class FilesService : IFileService
         if (!file.DetectedMime.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
             throw new ApiErrorException(StatusCodes.Status404NotFound, "file not found");
 
-        // Verify this file is actually used as someone's avatar (prevent abuse)
-        var isAvatar = await _db.Users.AnyAsync(u => u.AvatarFileId == fileId, ct);
+        // Verify this file is actually used as someone's avatar (user or room) (prevent abuse)
+        var isAvatar = await _db.Users.AnyAsync(u => u.AvatarFileId == fileId, ct)
+            || await _db.Rooms.AnyAsync(r => r.AvatarFileId == fileId, ct);
         if (!isAvatar)
             throw new ApiErrorException(StatusCodes.Status404NotFound, "file not found");
 

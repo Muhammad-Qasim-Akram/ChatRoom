@@ -19,6 +19,7 @@ public class RoomDto
     // Step 3: Description and tags
     public string? Description { get; set; }
     public List<string> Tags { get; set; } = new();
+    public string AvatarUrl { get; set; } = ""; // "avatar_url" (derived from avatar_file_id)
 }
 
 public class RoomDetailDto : RoomDto
@@ -242,6 +243,7 @@ public class UpdateRoomRequest
     public string? Name { get; set; }
     public string? Description { get; set; }
     public List<string>? Tags { get; set; }
+    public long? AvatarFileId { get; set; } // "avatar_file_id" (owner-set room avatar)
 }
 
 public class MarkReadRequest

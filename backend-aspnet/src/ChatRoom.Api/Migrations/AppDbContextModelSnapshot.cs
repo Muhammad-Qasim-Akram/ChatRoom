@@ -734,6 +734,10 @@ namespace ChatRoom.Api.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
+                    b.Property<long?>("AvatarFileId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("avatar_file_id");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
@@ -785,6 +789,8 @@ namespace ChatRoom.Api.Migrations
                         .HasColumnName("tags");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("AvatarFileId");
 
                     b.HasIndex("LastMessageAt");
 
@@ -1490,6 +1496,16 @@ namespace ChatRoom.Api.Migrations
                     b.Navigation("Reporter");
 
                     b.Navigation("TargetUser");
+                });
+
+            modelBuilder.Entity("ChatRoom.Api.Data.Entities.Room", b =>
+                {
+                    b.HasOne("ChatRoom.Api.Data.Entities.StoredFile", "AvatarFile")
+                        .WithMany()
+                        .HasForeignKey("AvatarFileId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("AvatarFile");
                 });
 
             modelBuilder.Entity("ChatRoom.Api.Data.Entities.RoomMember", b =>

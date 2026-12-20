@@ -12,6 +12,7 @@ export interface RoomDto {
   type: RoomType;
   description: string | null;
   tags: string[];
+  avatar_url: string | null;
 }
 
 export interface RoomDetailDto extends RoomDto {
@@ -109,6 +110,7 @@ export interface RoomListItemDto {
   type: RoomType;
   description: string | null;
   tags: string[];
+  avatar_url: string | null;
   created_at: string;
   member_count: number;
   role: string;

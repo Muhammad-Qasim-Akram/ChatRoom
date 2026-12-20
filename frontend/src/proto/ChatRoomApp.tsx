@@ -32,6 +32,7 @@ import {
   markNotificationsRead,
   searchUsers,
   updateMyProfile,
+  updateRoom,
   updateSettings,
   unblockUser,
 } from '../api/chat';
@@ -208,6 +209,14 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
   const settingsRef = useRef<HTMLDialogElement | null>(null);
   const profileRef = useRef<HTMLDialogElement | null>(null);
   const reportRef = useRef<HTMLDialogElement | null>(null);
+  const roomInfoRef = useRef<HTMLDialogElement | null>(null);
+  const roomFileRef = useRef<HTMLInputElement | null>(null);
+  const [roomAvatarFile, setRoomAvatarFile] = useState<File | null>(null);
+  const [roomAvatarPreview, setRoomAvatarPreview] = useState<string | null>(null);
+  const [roomAvatarRemoved, setRoomAvatarRemoved] = useState(false);
+  const [roomDescDraft, setRoomDescDraft] = useState('');
+  const [roomBusy, setRoomBusy] = useState(false);
+  const [roomSaveError, setRoomSaveError] = useState('');
   const toastTimer = useRef<number | undefined>(undefined);
   const startedAtRef = useRef<number>(0);
   const secondsRef = useRef(0);
@@ -245,6 +254,94 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
   const headerPeer: { username: string; display_name: string; avatar_url: string; is_online: boolean | null } | null =
     selectedRoom?.peer ??
     (isDirect ? members.find((m) => m.username !== meUsername) ?? null : null);
+
+  useEffect(() => {
+    setRoomDescDraft(roomDetail?.description ?? '');
+    setRoomAvatarFile(null);
+    setRoomAvatarRemoved(false);
+    setRoomSaveError('');
+  }, [selectedSlug, roomDetail?.id]);
+
+  useEffect(() => () => {
+    if (roomAvatarPreview) URL.revokeObjectURL(roomAvatarPreview);
+  }, [roomAvatarPreview]);
+
+  const resolvedRoomAvatar = useResolvedAvatar(
+    roomAvatarPreview || (roomAvatarRemoved ? null : roomDetail?.avatar_url)
+  );
+
+  function resetRoomAvatarLocal() {
+    if (roomAvatarPreview) URL.revokeObjectURL(roomAvatarPreview);
+    setRoomAvatarFile(null);
+    setRoomAvatarPreview(null);
+    setRoomAvatarRemoved(false);
+  }
+
+  function openRoomInfo() {
+    if (!selectedSlug || !roomDetail) return;
+    setRoomDescDraft(roomDetail.description ?? '');
+    resetRoomAvatarLocal();
+    setRoomSaveError('');
+    if (!roomInfoRef.current?.open) roomInfoRef.current?.showModal();
+  }
+
+  async function pickRoomPhoto(file: File | null) {
+    if (!file) return;
+    try {
+      const bitmap = await createImageBitmap(file);
+      const size = 256;
+      const side = Math.min(bitmap.width, bitmap.height);
+      const sx = (bitmap.width - side) / 2;
+      const sy = (bitmap.height - side) / 2;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(bitmap, sx, sy, side, side, 0, 0, size, size);
+      bitmap.close();
+      const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/webp', 0.85));
+      if (!blob) return;
+      const cropped = new File([blob], 'room-avatar.webp', { type: 'image/webp' });
+      setRoomAvatarFile(cropped);
+      setRoomAvatarRemoved(false);
+      if (roomAvatarPreview) URL.revokeObjectURL(roomAvatarPreview);
+      setRoomAvatarPreview(URL.createObjectURL(cropped));
+    } catch {
+      toast('Could not use that photo. Try another image.');
+    }
+  }
+
+  async function saveRoomInfo() {
+    if (!selectedSlug || !roomDetail) return;
+    setRoomBusy(true);
+    setRoomSaveError('');
+    try {
+      let avatarFileId: number | undefined;
+      if (roomAvatarFile) {
+        const up = await uploadFile(roomAvatarFile, selectedRoomId ?? roomDetail.id);
+        avatarFileId = up.fileId;
+      }
+      const payload: {
+        description?: string | null;
+        avatar_file_id?: number | null;
+      } = { description: roomDescDraft.trim() || null };
+      if (avatarFileId !== undefined) payload.avatar_file_id = avatarFileId;
+      else if (roomAvatarRemoved) payload.avatar_file_id = null;
+      const updated = (await updateRoom(selectedSlug, payload)).data;
+      setRoomDetail((prev) => (prev ? { ...prev, ...updated, description: updated.description, avatar_url: updated.avatar_url } : prev));
+      setRooms((prev) => prev.map((r) => (r.slug === selectedSlug ? { ...r, avatar_url: updated.avatar_url, description: updated.description } : r)));
+      resetRoomAvatarLocal();
+      roomInfoRef.current?.close();
+      toast('Room updated');
+    } catch (err) {
+      const message = parseApiError(err, 'Could not update room.').message;
+      setRoomSaveError(message);
+      toast(message);
+    } finally {
+      setRoomBusy(false);
+    }
+  }
 
   const openRoomBySlug = useCallback(
     (slug: string) => {
@@ -1267,7 +1364,7 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
                       <Avatar name={roomDisplayName(r)} imageUrl={r.peer.avatar_url} online={!!r.peer.is_online} />
                     </span>
                   ) : (
-                    <Avatar name={roomDisplayName(r)} />
+                    <Avatar name={roomDisplayName(r)} imageUrl={r.avatar_url ?? undefined} />
                   )}
                   <span className="tx">
                     <b>{roomDisplayName(r)}</b>
@@ -1389,13 +1486,13 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
           {selectedSlug ? (
             <Avatar
               name={selectedName}
-              imageUrl={isDirect ? headerPeer?.avatar_url : undefined}
+              imageUrl={isDirect ? headerPeer?.avatar_url : roomDetail?.avatar_url ?? undefined}
               online={isDirect && headerPeer ? !!headerPeer.is_online : undefined}
               onClick={
                 isDirect && headerPeer
                   ? () => openProfile(headerPeer.username, headerPeer.display_name, headerPeer.avatar_url)
                   : !isDirect
-                    ? () => { setRightOpen(true); setRightClosed(false); }
+                    ? openRoomInfo
                     : undefined
               }
             />
@@ -1740,6 +1837,124 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
                   onClick={handleBlockToggle}
                 >
                   {isBlockedProfile ? 'Unblock' : 'Block'}
+                </button>
+              </div>
+            )}
+          </>
+        ) : null}
+      </dialog>
+
+      <dialog
+        id="dRoomInfo"
+        ref={roomInfoRef}
+        className="pcard"
+        aria-labelledby="dRoomInfo-t"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) roomInfoRef.current?.close();
+        }}
+      >
+        {roomDetail ? (
+          <>
+            <div className="phead">
+              <Avatar
+                name={selectedName}
+                imageUrl={resolvedRoomAvatar ?? undefined}
+                className="big"
+              />
+              <div>
+                <h2 id="dRoomInfo-t">{selectedName}</h2>
+                <p className="mu">
+                  {isDirect ? 'Direct message' : roomDetail.type === 'private' ? 'Private room' : 'Public room'}
+                  {' · '}
+                  {roomDetail.members_count} {roomDetail.members_count === 1 ? 'person' : 'people'}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="ib"
+                style={{ marginLeft: 'auto' }}
+                aria-label="Close room info"
+                onClick={() => roomInfoRef.current?.close()}
+              >
+                <Icon d="M18 6 6 18M6 6l12 12" />
+              </button>
+            </div>
+
+            {roomDetail.description ? (
+              <p style={{ marginTop: 12, whiteSpace: 'pre-wrap' }}>{roomDetail.description}</p>
+            ) : (
+              <p className="mu" style={{ marginTop: 12 }}>
+                This room has no description yet.
+              </p>
+            )}
+
+            {isOwner ? (
+              <div className="psec">
+                <h3>Room settings</h3>
+                <input
+                  id="roomAvatarInput"
+                  ref={roomFileRef}
+                  type="file"
+                  accept="image/*"
+                  hidden
+                  onChange={(e) => void pickRoomPhoto(e.target.files?.[0] ?? null)}
+                />
+                <div className="acts" style={{ marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => roomFileRef.current?.click()}
+                  >
+                    {roomAvatarFile || roomAvatarPreview || roomAvatarRemoved ? 'Change photo' : 'Change photo'}
+                  </button>
+                  {resolvedRoomAvatar || roomAvatarFile || roomAvatarPreview ? (
+                    <button
+                      type="button"
+                      className="btn x"
+                      onClick={() => {
+                        setRoomAvatarFile(null);
+                        if (roomAvatarPreview) URL.revokeObjectURL(roomAvatarPreview);
+                        setRoomAvatarPreview(null);
+                        setRoomAvatarRemoved(true);
+                      }}
+                    >
+                      Remove photo
+                    </button>
+                  ) : null}
+                </div>
+                <label htmlFor="roomDesc" style={{ display: 'block', marginTop: 14 }}>
+                  Description (max 200 characters)
+                </label>
+                <textarea
+                  id="roomDesc"
+                  className="in"
+                  rows={3}
+                  maxLength={200}
+                  value={roomDescDraft}
+                  onChange={(e) => setRoomDescDraft(e.target.value)}
+                  placeholder="What is this room about?"
+                  style={{ width: '100%', marginTop: 6 }}
+                />
+                {roomSaveError ? <p className="err" role="alert" style={{ marginTop: 8 }}>{roomSaveError}</p> : null}
+                <div className="acts" style={{ marginTop: 12 }}>
+                  <button
+                    id="roomSaveBtn"
+                    type="button"
+                    className="btn g"
+                    disabled={roomBusy}
+                    onClick={() => void saveRoomInfo()}
+                  >
+                    {roomBusy ? 'Saving…' : 'Save changes'}
+                  </button>
+                  <button id="roomCancelBtn" type="button" className="btn" onClick={() => roomInfoRef.current?.close()}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="acts" style={{ marginTop: 12 }}>
+                <button type="button" className="btn" onClick={() => { roomInfoRef.current?.close(); }}>
+                  Close
                 </button>
               </div>
             )}

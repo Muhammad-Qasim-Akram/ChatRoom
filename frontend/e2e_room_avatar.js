@@ -1,0 +1,205 @@
+const puppeteer = require('puppeteer-core');
+const fs = require('fs');
+const path = require('path');
+
+const FE = 'http://localhost:3000';
+const API = 'http://localhost:5086/api';
+const OUT = 'C:\\Users\\Muhammad Qasim Akram\\AppData\\Local\\Temp\\kilo';
+
+function assert(name, cond, extra = '') {
+  console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${extra ? ' :: ' + extra : ''}`);
+  if (!cond) process.exitCode = 1;
+}
+
+async function api(p, body, token) {
+  const r = await fetch(API + p, {
+    method: body ? 'POST' : 'GET',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: r.status, data: await r.json().catch(() => null) };
+}
+
+const PNG_BUF = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64'
+);
+
+(async () => {
+  fs.mkdirSync(OUT, { recursive: true });
+  const pngPath = path.join(OUT, 'room-avatar.png');
+  fs.writeFileSync(pngPath, PNG_BUF);
+
+  const username = 'rav_' + Date.now().toString(36);
+  const email = username + '@example.com';
+  const password = 'Passw0rd!23';
+
+  let reg = await api('/auth/register', { username, email, password, password2: password });
+  if (reg.status !== 201) {
+    console.log('REGISTER_FAILED', reg.status, JSON.stringify(reg.data).slice(0, 400));
+    process.exit(2);
+  }
+  let login = await api('/auth/login', { username, password });
+  if (login.status !== 200) {
+    console.log('LOGIN_FAILED', login.status, JSON.stringify(login.data).slice(0, 400));
+    process.exit(2);
+  }
+  const token = login.data.access;
+  const profile = await (await fetch(API + '/auth/profile', { headers: { Authorization: `Bearer ${token}` } })).json();
+
+  const roomName = 'Room Avatar ' + Date.now().toString(36);
+  const created = await api('/chat/rooms', { name: roomName, type: 'public' }, token);
+  if (created.status !== 201 || !created.data?.slug) {
+    console.log('CREATE_ROOM_FAILED', created.status, JSON.stringify(created.data).slice(0, 400));
+    process.exit(2);
+  }
+  const slug = created.data.slug;
+  console.log('ROOM', slug);
+
+  const browser = await puppeteer.launch({
+    executablePath: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    headless: 'new',
+    args: ['--no-sandbox', '--disable-dev-shm-usage', '--force-device-scale-factor=1'],
+  });
+  const page = await browser.newPage();
+  await page.setCacheEnabled(false);
+  await page.setViewport({ width: 1280, height: 900 });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.stack || String(e)));
+  page.on('request', (req) => {
+    if (req.method() === 'PATCH' && req.url().includes('/chat/rooms/')) console.log('PATCH_BODY', req.postData());
+  });
+
+  await page.goto(FE + '/', { waitUntil: 'networkidle2' });
+  await page.evaluate(
+    ({ access, refresh, user }) => {
+      localStorage.setItem('access_token', access);
+      localStorage.setItem('refresh_token', refresh);
+      localStorage.setItem('user', JSON.stringify(user));
+    },
+    { access: token, refresh: login.data.refresh, user: profile }
+  );
+  await page.goto(FE + '/rooms/' + encodeURIComponent(slug), { waitUntil: 'networkidle2' });
+
+  // Logo reveal overlay covers the UI on every authenticated load; let it finish.
+  await page.waitForFunction(() => !document.querySelector('.rv'), { timeout: 25000 });
+
+  await page.waitForFunction(
+    (name) => {
+      const h = document.querySelector('#rn');
+      return h && h.textContent === name;
+    },
+    { timeout: 15000 },
+    roomName
+  );
+
+  const headerAvatar = '.mainhd button.avbtn';
+  // Predicate that runs IN THE BROWSER (do not pass a Node function here).
+  const roomInfoOpenBrowser = () => {
+    const d = document.getElementById('dRoomInfo');
+    return !!(d && d.open);
+  };
+  const isRoomInfoOpen = async () => page.evaluate(roomInfoOpenBrowser);
+
+  async function openRoomInfo() {
+    for (let i = 0; i < 6; i += 1) {
+      await page.click(headerAvatar).catch(() => {});
+      try {
+        await page.waitForFunction(roomInfoOpenBrowser, { timeout: 3000 });
+        return true;
+      } catch {
+        await new Promise((r) => setTimeout(r, 600));
+      }
+    }
+    return false;
+  }
+
+  assert('ROOM_INFO_OPENS_ON_HEADER_AVATAR', await openRoomInfo());
+
+  const initialDesc = await page.$eval('#dRoomInfo', (d) => d.textContent.includes('no description yet'));
+  assert('ROOM_INFO_SHOWS_EMPTY_STATE', initialDesc);
+
+  // Set a description (native setter so React's controlled input picks it up).
+  await page.$eval('#roomDesc', (el, v) => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(el, v);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }, 'Automated room description for avatar test.');
+
+  const input = await page.$('#roomAvatarInput');
+  assert('ROOM_AVATAR_INPUT_PRESENT', !!input);
+  await input.uploadFile(pngPath);
+
+  await page.waitForFunction(
+    () => {
+      const d = document.getElementById('dRoomInfo');
+      return !!d && d.textContent.includes('Remove photo');
+    },
+    { timeout: 8000 }
+  );
+  assert('ROOM_AVATAR_PREVIEW_READY', true);
+
+  await page.click('#roomSaveBtn');
+  let closed = false;
+  try {
+    await page.waitForFunction(() => { const d = document.getElementById('dRoomInfo'); return !!(d && !d.open); }, { timeout: 15000 });
+    closed = true;
+  } catch {}
+  assert('ROOM_INFO_CLOSES_AFTER_SAVE', closed);
+
+  // Verify persisted state via API.
+  const fresh = await (await fetch(API + '/chat/rooms/' + encodeURIComponent(slug), {
+    headers: { Authorization: `Bearer ${token}` },
+  })).json();
+  assert('API_DESCRIPTION_PERSISTED', fresh.description === 'Automated room description for avatar test.', fresh.description);
+  assert('API_ROOM_AVATAR_PERSISTED', !!fresh.avatar_url, fresh.avatar_url);
+  assert('API_AVATAR_URL_SHAPE', /^\/api\/files\/avatars\/\d+$/.test(fresh.avatar_url || ''), fresh.avatar_url);
+
+  // Reopen and verify the UI shows the persisted description and the SERVER avatar (not a stale blob).
+  await new Promise((r) => setTimeout(r, 800));
+  let reopened = false;
+  for (let i = 0; i < 5 && !reopened; i += 1) {
+    await page.click(headerAvatar).catch(() => {});
+    try {
+      await page.waitForFunction(roomInfoOpenBrowser, { timeout: 4000 });
+      reopened = true;
+    } catch {
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+  assert('ROOM_INFO_REOPENS_AFTER_SAVE', reopened);
+  const descVisible = await page.$eval('#dRoomInfo', (d) =>
+    d.textContent.includes('Automated room description for avatar test.')
+  );
+  assert('UI_DESCRIPTION_SHOWN', descVisible);
+
+  const avatarBg = await page.$eval('#dRoomInfo .phead .av', (el) => getComputedStyle(el).backgroundImage);
+  assert('UI_ROOM_AVATAR_RENDERED', /url\(/.test(avatarBg) && !avatarBg.includes('none'), avatarBg.slice(0, 120));
+  assert('UI_SHOWS_SERVER_AVATAR_NOT_BLOB', !avatarBg.includes('blob:'), avatarBg.slice(0, 120));
+
+  const hasRemove = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('#dRoomInfo button')).some((b) => b.textContent === 'Remove photo')
+  );
+  assert('OWNER_REMOVE_PHOTO_AVAILABLE', hasRemove);
+
+  // Sidebar reflects the new avatar after the in-modal save (list refreshed).
+  const sideAvatar = await page.evaluate((roomName) => {
+    const btns = Array.from(document.querySelectorAll('button'));
+    const row = btns.find((b) => b.textContent && b.textContent.includes(roomName));
+    if (!row) return null;
+    const av = row.querySelector('.av');
+    return av ? getComputedStyle(av).backgroundImage : null;
+  }, roomName);
+  assert('SIDEBAR_SHOWS_ROOM_AVATAR', !!sideAvatar && /url\(/.test(sideAvatar) && !sideAvatar.includes('none'), sideAvatar);
+
+  assert('NO_PAGE_ERRORS', errors.length === 0, errors.slice(0, 2).join(' | '));
+
+  await browser.close();
+  console.log('DONE');
+})().catch((e) => {
+  console.error('E2E_CRASH', e);
+  process.exit(1);
+});

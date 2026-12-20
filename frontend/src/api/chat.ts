@@ -36,7 +36,7 @@ export const discoverRooms = (q = '', cursor?: string | null, limit = 30) =>
 export const createRoom = (name: string | null, type?: string | null, members?: string[] | null) =>
   api.post<RoomDto>('/chat/rooms', { name, type, members });
 
-export const updateRoom = (slug: string, data: { name?: string | null; description?: string | null; tags?: string[] | null }) =>
+export const updateRoom = (slug: string, data: { name?: string | null; description?: string | null; tags?: string[] | null; avatar_file_id?: number | null }) =>
   api.patch<RoomDto>(`/chat/rooms/${enc(slug)}`, data);
 
 export const deleteRoom = (slug: string) => api.delete(`/chat/rooms/${enc(slug)}`);

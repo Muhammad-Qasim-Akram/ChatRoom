@@ -20,6 +20,9 @@ internal static class AvatarUrls
         user.AvatarFileId is not null
             ? $"/api/files/avatars/{user.AvatarFileId.Value}"
             : user.Profile?.AvatarUrl ?? "";
+
+    public static string Of(Room room) =>
+        room.AvatarFileId is not null ? $"/api/files/avatars/{room.AvatarFileId.Value}" : "";
 }
 
 // ============================ PRIVACY POLICY ============================
@@ -172,7 +175,8 @@ public class RoomsService : IRoomsService
     private readonly IPrivacyPolicy _privacy;
     private readonly IRoomConnectionManager _roomConnections;
     private readonly RoomsOptions _roomsOptions;
-    public RoomsService(AppDbContext db, IRoomAccessService access, IUserConnectionManager userConnections, IPrivacyPolicy privacy, IRoomConnectionManager roomConnections, IOptions<RoomsOptions> roomsOptions)
+    private readonly IThumbnailService _thumbnails;
+    public RoomsService(AppDbContext db, IRoomAccessService access, IUserConnectionManager userConnections, IPrivacyPolicy privacy, IRoomConnectionManager roomConnections, IOptions<RoomsOptions> roomsOptions, IThumbnailService thumbnails)
     {
         _db = db;
         _access = access;
@@ -180,6 +184,7 @@ public class RoomsService : IRoomsService
         _privacy = privacy;
         _roomConnections = roomConnections;
         _roomsOptions = roomsOptions.Value;
+        _thumbnails = thumbnails;
     }
 
     // Step 3 review: hard cap on members per room (Rooms:MaxMembersPerRoom).
@@ -326,6 +331,7 @@ public class RoomsService : IRoomsService
                 MembersCount = r.RoomMembers.Count,
                 Description = r.Description,
                 Tags = r.Tags != null ? r.Tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList() : new List<string>(),
+                AvatarUrl = AvatarUrls.Of(r),
             })
             .ToListAsync(ct);
     }
@@ -566,6 +572,7 @@ public class RoomsService : IRoomsService
             MembersCount = dto.MembersCount,
             Description = dto.Description,
             Tags = dto.Tags,
+            AvatarUrl = dto.AvatarUrl,
             RecentMessages = recent,
             Members = members,
             CreatedBy = room.CreatedBy,
@@ -917,6 +924,7 @@ public class RoomsService : IRoomsService
                 MembersCount = r.RoomMembers.Count,
                 Description = r.Description,
                 Tags = r.Tags != null ? r.Tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList() : new List<string>(),
+                AvatarUrl = AvatarUrls.Of(r),
             })
             .FirstAsync(ct);
 
@@ -1150,21 +1158,108 @@ public class RoomsService : IRoomsService
         if (req.Tags is not null)
             room.Tags = NormalizeTags(req.Tags);
 
+        if (req.AvatarFileId is not null)
+        {
+            var fileId = req.AvatarFileId.Value;
+            var file = await _db.StoredFiles.FirstOrDefaultAsync(f => f.Id == fileId, ct);
+            if (file is null)
+                throw new ValidationException(new Dictionary<string, string[]>
+                {
+                    ["avatar_file_id"] = new[] { "file not found" }
+                });
+
+            // Verify ownership via the upload that produced the file.
+            var upload = await _db.FileUploads.FirstOrDefaultAsync(u => u.FileId == fileId && u.UserId == userId, ct);
+            if (upload is null)
+                throw new ValidationException(new Dictionary<string, string[]>
+                {
+                    ["avatar_file_id"] = new[] { "file does not belong to you" }
+                });
+
+            if (!file.DetectedMime.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                throw new ValidationException(new Dictionary<string, string[]>
+                {
+                    ["avatar_file_id"] = new[] { "file must be an image" }
+                });
+
+            if (file.Size > 5 * 1024 * 1024)
+                throw new ValidationException(new Dictionary<string, string[]>
+                {
+                    ["avatar_file_id"] = new[] { "file must be under 5 MB" }
+                });
+
+            // Decrement ref count of the previous room avatar.
+            if (room.AvatarFileId is not null)
+            {
+                var oldFile = await _db.StoredFiles.FirstOrDefaultAsync(f => f.Id == room.AvatarFileId, ct);
+                if (oldFile is not null)
+                {
+                    oldFile.RefCount = Math.Max(0, oldFile.RefCount - 1);
+                    if (oldFile.RefCount == 0 && oldFile.ZeroSince is null)
+                        oldFile.ZeroSince = DateTime.UtcNow;
+                }
+            }
+
+            // Serve from a metadata-stripped copy (EXIF drop), falling back to the
+            // original upload when it cannot be decoded as a static raster. Reuse an
+            // existing verified row with identical bytes to respect the
+            // (sha256, size, status) unique index instead of inserting a duplicate.
+            var stripped = await _thumbnails.StripAsync(file.StorageKey, file.DetectedMime, ct);
+            StoredFile avatarFile;
+            if (stripped is null)
+            {
+                avatarFile = file;
+            }
+            else
+            {
+                var sha = Convert.ToHexString(SHA256.HashData(stripped.Bytes)).ToLowerInvariant();
+                var existing = await _db.StoredFiles.FirstOrDefaultAsync(
+                    f => f.Sha256 == sha && f.Size == stripped.Bytes.Length && f.Status == StoredFileStatus.Verified,
+                    ct);
+                if (existing is not null)
+                {
+                    existing.RefCount += 1;
+                    if (existing.ZeroSince is not null) existing.ZeroSince = null;
+                    avatarFile = existing;
+                }
+                else
+                {
+                    avatarFile = new StoredFile
+                    {
+                        Sha256 = sha,
+                        Size = stripped.Bytes.Length,
+                        DetectedMime = "image/webp",
+                        StorageKey = stripped.StorageKey,
+                        Status = StoredFileStatus.Verified,
+                        RefCount = 1,
+                        ZeroSince = null,
+                        CreatedAt = DateTime.UtcNow,
+                    };
+                    _db.StoredFiles.Add(avatarFile);
+                }
+            }
+
+            // Assign the navigation (not the raw scalar) so EF orders the
+            // stored_files INSERT before the chat_room UPDATE and the FK is satisfied.
+            room.AvatarFile = avatarFile;
+        }
+
         await _db.SaveChangesAsync(ct);
 
         await BroadcastToRoomAsync(room.Slug, new
         {
             type = "room_updated",
             room_slug = room.Slug,
-            room = new
-            {
-                id = room.Id,
-                name = room.Name,
-                slug = room.Slug,
-                type = room.RoomType,
-                description = room.Description,
-                tags = ParseTags(room.Tags),
-            },
+room = new
+                {
+                    id = room.Id,
+                    name = room.Name,
+                    slug = room.Slug,
+                    type = room.RoomType,
+                    description = room.Description,
+                    tags = ParseTags(room.Tags),
+                    avatar_url = AvatarUrls.Of(room),
+                },
         }, ct);
 
         return await GetDtoByIdAsync(userId, room.Id, ct);
