@@ -106,16 +106,84 @@ const BROWSER_PREDICATE = () => !document.querySelector('.rv');
   async function openPopup() {
     await page.click('#panelAddMemberBtn');
     await page.waitForFunction(() => {
-      const d = document.getElementById('dAddMember');
-      return !!(d && d.open);
+      const s = document.querySelector('#dAddMember')?.closest('.rs-scrim');
+      return s?.getAttribute('data-state') === 'open';
     }, { timeout: 5000 });
   }
 
   async function closePopup() {
     await page.waitForFunction(() => {
-      const d = document.getElementById('dAddMember');
-      return !!(d && !d.open);
+      const s = document.querySelector('#dAddMember')?.closest('.rs-scrim');
+      return !!(s && s.getAttribute('data-state') !== 'open');
     }, { timeout: 5000 });
+  }
+
+  async function popupInfo() {
+    return page.evaluate(() => {
+      const card = document.getElementById('dAddMember');
+      const scrim = card?.closest('.rs-scrim');
+      const input = document.getElementById('panelAddMember');
+      const add = document.getElementById('panelAddMemberConfirm');
+      const cancel = document.getElementById('panelAddMemberCancel');
+      const visible = (el) => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden';
+      };
+      const cs = card ? getComputedStyle(card) : null;
+      const icon = document.querySelector('#panelAddMemberBtn svg');
+      const iconBox = icon?.getBoundingClientRect();
+      const btnBox = document.getElementById('panelAddMemberBtn')?.getBoundingClientRect();
+      let iconBBox = null;
+      if (icon) {
+        try {
+          const b = icon.getBBox();
+          iconBBox = { x: b.x, y: b.y, w: b.width, h: b.height };
+        } catch { iconBBox = null; }
+      }
+      return {
+        text: document.getElementById('panelAddMemberBtn')?.textContent.trim() ?? null,
+        hasSvg: !!icon,
+        open: scrim?.getAttribute('data-state'),
+        scrim: !!scrim,
+        scrimBox: scrim ? scrim.getBoundingClientRect().toJSON() : null,
+        cardClass: card?.className ?? '',
+        header: !!card?.querySelector('.am-head'),
+        body: !!card?.querySelector('.am-body'),
+        foot: !!card?.querySelector('.am-foot'),
+        close: !!card?.querySelector('.rs-x'),
+        input: visible(input),
+        inputInDialog: !!input && !!card && input.closest('#dAddMember') === card,
+        inputClass: input?.className ?? null,
+        inputBox: input ? input.getBoundingClientRect().toJSON() : null,
+        addVisible: visible(add),
+        addDisabled: add ? add.disabled : null,
+        addClass: add?.className ?? null,
+        cancelVisible: visible(cancel),
+        cancelClass: cancel?.className ?? null,
+        cardBg: cs?.backgroundColor,
+        cardRadius: cs?.borderRadius,
+        cardShadow: cs?.boxShadow,
+        font: cs?.fontFamily,
+        inputRadius: input ? getComputedStyle(input).borderRadius : null,
+        inputHeight: input ? input.getBoundingClientRect().height : null,
+        addRadius: add ? getComputedStyle(add).borderRadius : null,
+        addBg: add ? getComputedStyle(add).backgroundColor : null,
+        cancelBg: cancel ? getComputedStyle(cancel).backgroundColor : null,
+        iconSvg: !!icon,
+        iconViewBox: icon?.getAttribute('viewBox'),
+        iconCircle: !!icon?.querySelector('circle'),
+        iconLines: icon ? icon.querySelectorAll('line').length : 0,
+        iconStroke: icon ? getComputedStyle(icon).stroke : null,
+        iconStrokeWidth: icon ? getComputedStyle(icon).strokeWidth : null,
+        iconBox: iconBox ? { w: iconBox.width, h: iconBox.height } : null,
+        btnBox: btnBox ? { w: btnBox.width, h: btnBox.height } : null,
+        iconClipped: !!(iconBox && btnBox && (iconBox.left < btnBox.left - 0.5 || iconBox.top < btnBox.top - 0.5 || iconBox.right > btnBox.right + 0.5 || iconBox.bottom > btnBox.bottom + 0.5)),
+        iconBBox,
+        focused: document.activeElement === input,
+      };
+    });
   }
 
   async function fillPopup(value) {
@@ -128,23 +196,43 @@ const BROWSER_PREDICATE = () => !document.querySelector('.rv');
 
   async function addViaConfirm() {
     await openPopup();
-    // The text field lives only inside the popup, never in the panel.
-    assert('POPUP_OPENS_WITH_FIELD', !!(await page.$('#panelAddMember')));
+    const info = await popupInfo();
+    assert('POPUP_OPENS_WITH_FIELD', info.input, JSON.stringify({ open: info.open, input: info.input }));
+    assert('POPUP_DESIGN', info.open === 'open' && info.scrim && info.header && info.body && info.foot && info.close, JSON.stringify({
+      open: info.open, scrim: info.scrim, header: info.header, body: info.body, foot: info.foot, close: info.close,
+    }));
+    assert('POPUP_DARK_CARD', !!info.cardBg && info.cardBg !== 'rgba(0, 0, 0, 0)' && parseFloat(info.cardRadius) > 20 && info.cardShadow !== 'none', JSON.stringify({
+      bg: info.cardBg, radius: info.cardRadius, shadow: info.cardShadow, font: info.font,
+    }));
+    assert('POPUP_INPUT_STYLED', info.inputClass === 'am-in' && parseFloat(info.inputRadius) >= 14 && info.inputHeight >= 44, JSON.stringify({
+      cls: info.inputClass, radius: info.inputRadius, height: info.inputHeight,
+    }));
+    assert('POPUP_BUTTONS_STYLED', info.cancelClass.includes('rs-pill') && info.addClass.includes('rs-pill') && parseFloat(info.addRadius) >= 999 && info.addBg !== 'rgba(0, 0, 0, 0)' && info.cancelBg !== 'rgba(0, 0, 0, 0)', JSON.stringify({
+      add: info.addClass, cancel: info.cancelClass, addRadius: info.addRadius, addBg: info.addBg, cancelBg: info.cancelBg,
+    }));
+    assert('POPUP_FOCUSES_INPUT', info.focused === true, JSON.stringify({ focused: info.focused }));
+    assert('POPUP_ADD_DISABLED_EMPTY', info.addDisabled === true, JSON.stringify({ disabled: info.addDisabled }));
+    assert('POPUP_NOT_PLAIN_HTML', info.header && info.body && info.foot && info.cardBg !== info.addBg, JSON.stringify({
+      header: info.header, body: info.body, foot: info.foot, cardBg: info.cardBg, addBg: info.addBg,
+    }));
+
     await fillPopup(invUsername);
+    const filled = await popupInfo();
+    assert('POPUP_ADD_ENABLED_FILLED', filled.addDisabled === false && filled.input, JSON.stringify({ disabled: filled.addDisabled }));
     await page.click('#panelAddMemberConfirm');
     try {
       await page.waitForFunction(
         (name) => {
-          const d = document.getElementById('dAddMember');
+          const s = document.querySelector('#dAddMember')?.closest('.rs-scrim');
           const text = document.querySelector('.plist')?.textContent ?? '';
-          return !!(d && !d.open) && text.toLowerCase().includes(name.toLowerCase());
+          return !!(s && s.getAttribute('data-state') !== 'open') && text.toLowerCase().includes(name.toLowerCase());
         },
         { timeout: 15000 },
         invUsername
       );
       assert('MEMBER_LIST_SHOWS_INVITE', true);
     } catch {
-      const err = await page.$eval('#dAddMember .err', (el) => el.textContent).catch(() => '');
+      const err = await page.$eval('#panelAddMemberError', (el) => el.textContent).catch(() => '');
       assert('MEMBER_LIST_SHOWS_INVITE', false, `err=${err || 'timeout'}`);
     }
   }
@@ -160,30 +248,28 @@ const BROWSER_PREDICATE = () => !document.querySelector('.rv');
   await loadRoom(createdA.data.slug, roomA);
 
   const addBtn = await page.$('#panelAddMemberBtn');
-  const btnInfo = await page.evaluate(() => {
-    const b = document.getElementById('panelAddMemberBtn');
-    const input = document.getElementById('panelAddMember');
-    const dialog = document.getElementById('dAddMember');
-    const visible = (el) => {
-      if (!el) return false;
-      const r = el.getBoundingClientRect();
-      const cs = getComputedStyle(el);
-      return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden';
-    };
-    return {
-      text: b ? b.textContent.trim() : null,
-      hasSvg: !!(b && b.querySelector('svg')),
-      dialogOpen: !!(dialog && dialog.open),
-      inputVisible: visible(input),
-      inputInDialog: !!input && input.closest('#dAddMember') === dialog,
-    };
-  });
+  const btnInfo = await popupInfo();
   assert('ADD_BUTTON_ICON_ONLY', !!addBtn && btnInfo.text === '' && btnInfo.hasSvg, JSON.stringify(btnInfo));
   assert(
     'NO_INLINE_FIELD_IN_PANEL',
-    !btnInfo.dialogOpen && !btnInfo.inputVisible && btnInfo.inputInDialog,
+    btnInfo.open !== 'open' && !btnInfo.input && btnInfo.inputInDialog,
     JSON.stringify(btnInfo)
   );
+  assert(
+    'ADD_ICON_USABLE',
+    !!btnInfo.iconSvg &&
+      btnInfo.iconViewBox === '0 0 24 24' &&
+      btnInfo.iconCircle &&
+      btnInfo.iconLines >= 2 &&
+      !!btnInfo.iconBBox &&
+      btnInfo.iconBBox.x >= -0.5 && btnInfo.iconBBox.y >= -0.5 &&
+      btnInfo.iconBBox.x + btnInfo.iconBBox.w <= 24.5 && btnInfo.iconBBox.y + btnInfo.iconBBox.h <= 24.5 &&
+      !!btnInfo.iconBox && btnInfo.iconBox.w >= 16 && btnInfo.iconBox.h >= 16 &&
+      !btnInfo.iconClipped &&
+      btnInfo.iconStroke !== 'none' && parseFloat(btnInfo.iconStrokeWidth) > 0,
+    JSON.stringify({ viewBox: btnInfo.iconViewBox, circle: btnInfo.iconCircle, lines: btnInfo.iconLines, bbox: btnInfo.iconBBox, box: btnInfo.iconBox, clipped: btnInfo.iconClipped, stroke: btnInfo.iconStroke, sw: btnInfo.iconStrokeWidth })
+  );
+  assert('ADD_BUTTON_ACCENT', btnInfo.iconStroke !== 'none', String(btnInfo.iconStroke));
 
   const beforeA = await listMembers(createdA.data.slug, owner.token);
   assert('NOT_YET_MEMBER', !beforeA.usernames.includes(invUsername), beforeA.usernames.join(','));
@@ -205,6 +291,13 @@ const BROWSER_PREDICATE = () => !document.querySelector('.rv');
 
   await openPopup();
   await fillPopup(invUsername);
+  await page.keyboard.press('Escape');
+  await closePopup();
+  const afterEscape = await listMembers(createdB.data.slug, owner.token);
+  assert('ESCAPE_DOES_NOT_ADD', !afterEscape.usernames.includes(invUsername), afterEscape.usernames.join(','));
+
+  await openPopup();
+  await fillPopup(invUsername);
   await page.click('#panelAddMemberCancel');
   await closePopup();
   const afterCancel = await listMembers(createdB.data.slug, owner.token);
@@ -217,9 +310,9 @@ const BROWSER_PREDICATE = () => !document.querySelector('.rv');
   try {
     await page.waitForFunction(
       (name) => {
-        const d = document.getElementById('dAddMember');
+        const s = document.querySelector('#dAddMember')?.closest('.rs-scrim');
         const text = document.querySelector('.plist')?.textContent ?? '';
-        return !!(d && !d.open) && text.toLowerCase().includes(name.toLowerCase());
+        return !!(s && s.getAttribute('data-state') !== 'open') && text.toLowerCase().includes(name.toLowerCase());
       },
       { timeout: 15000 },
       invUsername

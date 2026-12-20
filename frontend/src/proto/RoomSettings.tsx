@@ -105,7 +105,7 @@ export default function RoomSettings({
   const left = MAX - about.length;
 
   return (
-    <div className="rs-scrim" onMouseDown={(e) => e.target === e.currentTarget && requestClose()}>
+    <div className="rs-scrim" data-room-settings-scrim="true" onMouseDown={(e) => e.target === e.currentTarget && requestClose()}>
       <div className="rs-card" role="dialog" aria-modal="true" aria-labelledby={titleId} ref={cardRef} onKeyDown={onKeyDown}>
         <div className="rs-head">
           <h2 id={titleId}>Room settings</h2>

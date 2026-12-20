@@ -325,6 +325,10 @@ dialog textarea{font-family:Figtree,system-ui,'Noto Color Emoji','Apple Color Em
 /* right */
 .plist{padding:8px;overflow:auto;flex:1}
 .plist .row{cursor:default}.plist .row:hover{background:none}
+.plist .row .kickbtn{margin-left:auto;width:32px;height:32px;opacity:.45;transition:opacity .15s,background .15s,color .15s}
+.plist .row .kickbtn svg{width:16px;height:16px}
+.plist .row:hover .kickbtn,.plist .row:focus-within .kickbtn{opacity:1}
+.plist .row .kickbtn:hover{background:color-mix(in srgb,var(--danger) 18%,transparent);color:var(--danger)}
 .grid{flex:1;display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:minmax(0,1fr);gap:6px;padding:6px;min-height:0}
 .tile{border-radius:20px;position:relative;overflow:hidden;display:grid;place-items:center;font:800 48px 'Bricolage Grotesque';color:rgba(255,255,255,.92);background:linear-gradient(150deg,hsl(var(--h),65%,55%),hsl(calc(var(--h) + 30),50%,28%));transition:box-shadow .3s,transform .2s;text-shadow:0 1px 8px rgba(0,0,0,.35)}
 .tile.sp{box-shadow:inset 0 0 0 3px var(--acc)}.tile:active{transform:scale(.97)}

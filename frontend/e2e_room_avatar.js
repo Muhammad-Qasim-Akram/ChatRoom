@@ -158,7 +158,7 @@ const PNG_BUF = Buffer.from(
   await page.click('#rs-save');
   let closed = false;
   try {
-    await page.waitForFunction(() => !document.querySelector('.rs-scrim'), { timeout: 20000 });
+    await page.waitForFunction(() => !document.querySelector('[data-room-settings-scrim]'), { timeout: 20000 });
     closed = true;
   } catch {}
   assert('RS_CLOSES_AFTER_SAVE', closed);

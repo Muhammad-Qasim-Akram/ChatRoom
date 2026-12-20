@@ -101,22 +101,22 @@ const BROWSER_PREDICATE = () => !document.querySelector('.rv');
   });
 
   const profileCard = () => {
-    const c = document.querySelector('.rs-card');
+    const c = document.querySelector('.up-card');
     return !!c && c.textContent.includes('@robot');
   };
   await page.waitForFunction(profileCard, { timeout: 15000 });
   assert('PROFILE_CARD_OPENS', true);
 
   const cardInfo = await page.evaluate(() => {
-    const c = document.querySelector('.rs-card');
+    const c = document.querySelector('.up-card');
     if (!c) return null;
-    const actions = Array.from(c.querySelectorAll('.rs-pill')).map((b) => b.textContent.trim());
+    const actions = Array.from(c.querySelectorAll('.up-pill')).map((b) => b.textContent.trim());
     return {
-      heading: c.querySelector('h2')?.textContent ?? '',
+      heading: c.querySelector('.up-name')?.textContent ?? '',
       text: c.textContent ?? '',
       actions,
       oldProfile: !!c.querySelector('.phead'),
-      newShell: !!c.querySelector('.rs-head') && !!c.querySelector('.rs-foot'),
+      newShell: !!c.querySelector('.up-top') && !!c.querySelector('.up-foot'),
     };
   });
   assert('PROFILE_HEADING', !!cardInfo && cardInfo.heading === 'Robot', cardInfo?.heading);
@@ -124,14 +124,38 @@ const BROWSER_PREDICATE = () => !document.querySelector('.rv');
   assert('PROFILE_NEW_DESIGN', !!cardInfo && cardInfo.newShell && !cardInfo.oldProfile);
   assert(
     'PROFILE_ACTIONS',
-    !!cardInfo && ['Message', 'Report', 'Block'].every((t) => cardInfo.actions.includes(t)),
+    !!cardInfo && ['Message', 'Kick'].every((t) => cardInfo.actions.includes(t)),
     (cardInfo?.actions || []).join(' | ')
   );
+
+  await page.evaluate(() => {
+    document.querySelector('.up-card .up-kebab')?.click();
+  });
+  await page.waitForFunction(() => !!document.querySelector('.up-card .up-menu'), { timeout: 3000 });
+  const menuInfo = await page.evaluate(() =>
+    [...document.querySelectorAll('.up-card .up-menu button')].map((b) => b.textContent.trim())
+  );
+  assert(
+    'PROFILE_MENU_ACTIONS',
+    !!menuInfo && ['Report', 'Block Robot'].every((t) => menuInfo.includes(t)),
+    (menuInfo || []).join(' | ')
+  );
+  await page.evaluate(() => {
+    [...document.querySelectorAll('.up-card .up-menu button')]
+      .find((b) => b.textContent === 'Block Robot')
+      ?.click();
+  });
+  await page.waitForFunction(() => !!document.querySelector('.up-card .up-undo'), { timeout: 3000 });
+  await page.evaluate(() => {
+    [...document.querySelectorAll('.up-card .up-undo button')].find((b) => b.textContent === 'Undo')?.click();
+  });
+  await page.waitForFunction(() => !document.querySelector('.up-card .up-undo'), { timeout: 3000 });
+  assert('PROFILE_BLOCK_UNDO', true);
 
   // Theme follows [data-theme=dark] / [data-theme=light] on the card.
   const themeBg = () =>
     page.evaluate(() => {
-      const c = document.querySelector('.rs-card');
+      const c = document.querySelector('.up-card');
       return c ? getComputedStyle(c).backgroundColor : '';
     });
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
@@ -147,8 +171,8 @@ const BROWSER_PREDICATE = () => !document.querySelector('.rv');
   await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
   await new Promise((r) => setTimeout(r, 250));
 
-  await page.click('button.rs-x[aria-label="Close profile"]');
-  await page.waitForFunction(() => !document.querySelector('.rs-scrim'), { timeout: 5000 });
+  await page.click('button.up-x[aria-label="Close"]');
+  await page.waitForFunction(() => !document.querySelector('[data-profile-scrim]'), { timeout: 5000 });
   assert('PROFILE_CLOSES', true);
 
   assert('NO_PAGE_ERRORS', errors.length === 0, errors.slice(0, 2).join(' | '));

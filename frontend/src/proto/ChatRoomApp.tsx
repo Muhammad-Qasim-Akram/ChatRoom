@@ -31,6 +31,7 @@ import {
   listMessageRequests,
   markNotificationRead,
   markNotificationsRead,
+  removeMember,
   searchUsers,
   updateMyProfile,
   updateRoom,
@@ -48,7 +49,8 @@ import {
 import { uploadFile } from '../api/files';
 import { Avatar, hueFor, initials, useResolvedAvatar } from './Avatar';
 import { LogoMark, Wordmark } from './Brand';
-import PersonProfile from './PersonProfile';
+import AddMembersDialog, { UserPlusIcon } from './AddMembersDialog';
+import UserProfile from './UserProfile';
 import RoomSettings from './RoomSettings';
 import { parseUtc } from '../utils/time';
 import Conversation from './Conversation';
@@ -213,7 +215,7 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
   const reportRef = useRef<HTMLDialogElement | null>(null);
   const roomInfoRef = useRef<HTMLDialogElement | null>(null);
   const [roomSettingsOpen, setRoomSettingsOpen] = useState(false);
-  const addMemberDialogRef = useRef<HTMLDialogElement | null>(null);
+  const [addMemberOpen, setAddMemberOpen] = useState(false);
   const roomFileRef = useRef<HTMLInputElement | null>(null);
   const [roomAvatarFile, setRoomAvatarFile] = useState<File | null>(null);
   const [roomAvatarPreview, setRoomAvatarPreview] = useState<string | null>(null);
@@ -661,7 +663,7 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
       await refreshMembers(selectedSlug);
       setAddMemberInput('');
       setMemberError('');
-      addMemberDialogRef.current?.close();
+      setAddMemberOpen(false);
       toast(`Added ${names.length === 1 ? names[0] : `${names.length} people`}`);
       return true;
     } catch (err) {
@@ -672,11 +674,16 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
     }
   }
 
-  function openAddMembers() {
-    setMemberError('');
+  function closeAddMembers() {
+    setAddMemberOpen(false);
     setAddMemberInput('');
-    addMemberDialogRef.current?.showModal();
-    requestAnimationFrame(() => document.getElementById('panelAddMember')?.focus());
+    setMemberError('');
+  }
+
+  function openAddMembers() {
+    setAddMemberInput('');
+    setMemberError('');
+    setAddMemberOpen(true);
   }
 
   useEffect(() => {
@@ -914,6 +921,27 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
     });
   };
 
+  const handleKickMember = (member: RoomMemberDto) => {
+    if (!selectedSlug || !isOwner || isDirect || member.username === meUsername) return;
+    const username = member.username;
+    const name = member.display_name || username;
+    confirmWith({
+      title: `Kick ${name}?`,
+      body: `${name} will leave this room and stop getting messages. You can re-invite them later.`,
+      ok: 'Kick',
+      danger: true,
+      action: async () => {
+        try {
+          await removeMember(selectedSlug, username);
+          await refreshMembers(selectedSlug);
+          toast(`Kicked ${name}`);
+        } catch (err) {
+          toast(parseApiError(err, 'Could not kick this member.').message);
+        }
+      },
+    });
+  };
+
   const handleJoinDiscover = async (item: DiscoverRoomDto) => {
     try {
       await joinRoom(item.slug);
@@ -1126,7 +1154,6 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
     : user?.username ?? '';
   const inCall = callStatus === 'live' || callStatus === 'connecting' || callStatus === 'ringing';
 
-  const isSelfProfile = !!profileTarget && profileTarget.username === meUsername;
   const shownProfileName =
     profileDetails?.display_name || profileTarget?.display || profileTarget?.username || '';
   const shownProfileAvatar = profileDetails?.avatar_url || profileTarget?.avatar_url || null;
@@ -1151,19 +1178,20 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
         )
         .slice(0, 6)
     : [];
-  const inRoomText = profileMember
-    ? `${profileMember.role === 'owner' ? 'Room creator' : 'Member'}${profileMember.joined_at ? ` · joined ${fmtWhen(profileMember.joined_at)}` : ''}`
-    : undefined;
-  const profileStatusText =
-    shownProfileOnline === undefined
-      ? ''
-      : shownProfileOnline
-        ? 'Online'
-        : profileDetails?.last_seen &&
-            profileDetails.last_seen !== '0001-01-01T00:00:00' &&
-            profileDetails.last_seen !== '0001-01-01T00:00:00Z'
-          ? `Last seen ${fmtWhen(profileDetails.last_seen)}`
-          : 'Away';
+  const profileUser = profileTarget
+    ? {
+        name: shownProfileName,
+        username: profileTarget.username,
+        photoUrl: shownProfileAvatar,
+        online: !!shownProfileOnline,
+        lastSeen: profileDetails?.last_seen ?? '',
+        bio: profileDetails?.bio,
+      }
+    : null;
+  const profileMembership = profileMember
+    ? { role: profileMember.role, joinedLabel: profileMember.joined_at ? `Joined ${fmtWhen(profileMember.joined_at)}` : '—' }
+    : null;
+  const profileRooms = sharedRooms.map((r) => ({ id: r.slug, name: r.name, photoUrl: r.peer?.avatar_url || r.avatar_url, kind: 'room' as const }));
 
   const handleProfileChange = useCallback((p: UserProfileDto) => setMyProfile(p), []);
   const handleSettingsLoaded = useCallback((s: UserSettingsDto) => setUserSettings(s), []);
@@ -1793,6 +1821,17 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
                                   : 'Away'}
                         </small>
                       </span>
+                      {!isDirect && isOwner && m.username !== meUsername ? (
+                        <button
+                          type="button"
+                          className="ib kickbtn"
+                          aria-label={`Kick ${m.display_name || m.username}`}
+                          title={`Kick ${m.display_name || m.username}`}
+                          onClick={() => handleKickMember(m)}
+                        >
+                          <Icon d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
+                        </button>
+                      ) : null}
                     </div>
                   );
                 })
@@ -1805,12 +1844,12 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
             <button
               type="button"
               id="panelAddMemberBtn"
-              className="ib"
+              className="ib addbtn"
               aria-label="Add members"
               title="Add members"
               onClick={openAddMembers}
             >
-              <Icon d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2M12 11a4 4 0 100-8 4 4 0 000 8M20 8v6M17 11h6" />
+              <UserPlusIcon />
             </button>
           </div>
         ) : null}
@@ -1879,33 +1918,26 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
         }}
       />
 
-{profileTarget ? (
-        <PersonProfile
-          username={profileTarget.username}
-          displayName={shownProfileName}
-          avatarUrl={shownProfileAvatar}
-          online={shownProfileOnline}
-          statusText={profileStatusText}
-          bio={profileDetails?.bio}
-          isSelf={isSelfProfile}
+{profileUser ? (
+        <UserProfile
+          user={profileUser}
+          membership={profileMembership}
+          rooms={profileRooms}
           isBlocked={isBlockedProfile}
-          inRoomText={inRoomText}
-          sharedRooms={sharedRooms.map((r) => ({
-            slug: r.slug,
-            name: roomDisplayName(r),
-            avatarUrl: r.peer?.avatar_url || r.avatar_url || undefined,
-          }))}
+          canKick={isOwner && !isDirect && !!profileMember && profileMember.username !== meUsername}
           onClose={() => setProfileTarget(null)}
           onMessage={handleProfileMessage}
           onToggleBlock={handleBlockToggle}
           onReport={openReportForProfile}
+          onBlock={handleBlockToggle}
           onEditProfile={() => {
             setProfileTarget(null);
             openSettings();
           }}
-          onOpenRoom={(slug) => {
+          onKick={() => profileMember && handleKickMember(profileMember)}
+          onOpenRoom={(r) => {
             setProfileTarget(null);
-            openRoomBySlug(slug);
+            openRoomBySlug(r.id);
           }}
         />
       ) : null}
@@ -2042,54 +2074,15 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
         />
       ) : null}
 
-      <dialog
-        id="dAddMember"
-        ref={addMemberDialogRef}
-        className="pcard"
-        aria-labelledby="dAddMember-t"
-        onClick={(e) => {
-          if (e.target === e.currentTarget) addMemberDialogRef.current?.close();
-        }}
-        onClose={() => {
-          setAddMemberInput('');
-          setMemberError('');
-        }}
-      >
-        <h2 id="dAddMember-t">Add members</h2>
-        <p className="mu">Enter usernames separated by commas or spaces.</p>
-        <label htmlFor="panelAddMember" style={{ display: 'block', marginTop: 14 }}>
-          Username(s)
-        </label>
-        <input
-          id="panelAddMember"
-          className="in"
-          value={addMemberInput}
-          onChange={(e) => setAddMemberInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              void handleAddMembers(addMemberInput);
-            }
-          }}
-          placeholder="e.g. alice, bob"
-          style={{ width: '100%', marginTop: 6 }}
-        />
-        {memberError ? <p className="err" role="alert" style={{ marginTop: 8 }}>{memberError}</p> : null}
-        <div className="acts" style={{ marginTop: 12 }}>
-          <button id="panelAddMemberCancel" type="button" className="btn" onClick={() => addMemberDialogRef.current?.close()}>
-            Cancel
-          </button>
-          <button
-            id="panelAddMemberConfirm"
-            type="button"
-            className="btn g"
-            disabled={addingMember || addMemberInput.trim() === ''}
-            onClick={() => void handleAddMembers(addMemberInput)}
-          >
-            {addingMember ? 'Adding…' : 'Add'}
-          </button>
-        </div>
-      </dialog>
+      <AddMembersDialog
+        open={addMemberOpen}
+        input={addMemberInput}
+        error={memberError}
+        busy={addingMember}
+        onInput={setAddMemberInput}
+        onSubmit={() => void handleAddMembers(addMemberInput)}
+        onClose={closeAddMembers}
+      />
 
       <dialog
         ref={reportRef}
