@@ -30,6 +30,7 @@ public class PostgresConcurrencyTests : IAsyncLifetime
     private string _master = null!;    // to the "postgres" maintenance db
     private long _userId;
     private long _roomId;
+    private string[] _pendingAtFixtureStart = Array.Empty<string>();
     private readonly IRoomConnectionManager _manager = new WebSocketRoomConnectionManager();
     private readonly FakeFileStorage _storage = new();
     private readonly IOptions<StorageOptions> _opts = Options.Create(new StorageOptions
@@ -85,6 +86,7 @@ public class PostgresConcurrencyTests : IAsyncLifetime
 
         await EnsureDatabaseAsync();
         using var db = NewContext();
+        _pendingAtFixtureStart = (await db.Database.GetPendingMigrationsAsync()).ToArray();
         await db.Database.MigrateAsync(); // real schema, incl. zero_since
 
         // Seed one user + one public room reused by every iteration.
@@ -116,6 +118,21 @@ public class PostgresConcurrencyTests : IAsyncLifetime
         await using var cmd = new NpgsqlCommand(
             "DROP SCHEMA public CASCADE; CREATE SCHEMA public;", conn);
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    [Fact]
+    public async Task PendingMigrationsAreAppliedAndRepeatedApplyIsSafe()
+    {
+        await using var db = NewContext();
+
+        await db.Database.MigrateAsync();
+        await db.Database.MigrateAsync();
+
+        var applied = (await db.Database.GetAppliedMigrationsAsync()).ToHashSet(StringComparer.Ordinal);
+        var pending = await db.Database.GetPendingMigrationsAsync();
+        Assert.All(_pendingAtFixtureStart, migration => Assert.Contains(migration, applied));
+        Assert.Empty(pending);
+        Assert.NotEmpty(db.Database.GetMigrations());
     }
 
     private async Task EnsureDatabaseAsync()

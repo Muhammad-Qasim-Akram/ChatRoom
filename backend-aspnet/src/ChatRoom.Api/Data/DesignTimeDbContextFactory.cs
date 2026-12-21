@@ -12,9 +12,16 @@ public class DesignTimeDbContextFactory : IDesignTimeDbContextFactory<AppDbConte
 {
     public AppDbContext CreateDbContext(string[] args)
     {
+        var workingDirectory = Directory.GetCurrentDirectory();
+        var projectDirectory = File.Exists(Path.Combine(workingDirectory, "ChatRoom.Api.csproj"))
+            ? workingDirectory
+            : Path.Combine(workingDirectory, "src", "ChatRoom.Api");
+        if (!File.Exists(Path.Combine(projectDirectory, "ChatRoom.Api.csproj")))
+            projectDirectory = workingDirectory;
+
         var configuration = new ConfigurationBuilder()
-            .SetBasePath(Directory.GetCurrentDirectory())
-            .AddJsonFile("appsettings.json", optional: false)
+            .SetBasePath(projectDirectory)
+            .AddJsonFile("appsettings.json", optional: true)
             .AddEnvironmentVariables()
             .Build();
 

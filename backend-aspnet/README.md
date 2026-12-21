@@ -35,9 +35,18 @@ Run that inside `src/ChatRoom.Api`. Alternatively set the environment variable
 
 ## Run
 ```powershell
+# Apply migrations explicitly before first startup or after a schema change.
+dotnet tool restore
+$env:ConnectionStrings__Default = "Host=localhost;Port=5432;Database=chatapp;Username=postgres;Password=YOUR_PASSWORD"
+dotnet dotnet-ef migrations list --project src/ChatRoom.Api --startup-project src/ChatRoom.Api
+dotnet dotnet-ef database update --project src/ChatRoom.Api --startup-project src/ChatRoom.Api
 dotnet run --project src/ChatRoom.Api
 # Swagger UI: https://localhost:<port>/swagger
 ```
+The API does not run migrations during startup; it reports pending migration
+IDs and refuses startup until they are applied. Normal startup performs the
+idempotent Robot user/profile seed after the schema is ready. To run just that
+seed before starting the listener, use `dotnet run --project src/ChatRoom.Api -- --seed-system`.
 
 ## File sharing
 
@@ -97,11 +106,21 @@ browser requests to presigned URLs. Check the API logs for the underlying except
 ## Migrations
 ```powershell
 # from backend-aspnet/ (so the local tool is found)
+dotnet tool restore
+dotnet dotnet-ef migrations list --project src/ChatRoom.Api --startup-project src/ChatRoom.Api
+dotnet dotnet-ef migrations has-pending-model-changes --project src/ChatRoom.Api --startup-project src/ChatRoom.Api
+dotnet dotnet-ef migrations script --idempotent --project src/ChatRoom.Api --startup-project src/ChatRoom.Api --output migration-review.sql
+dotnet dotnet-ef database update --project src/ChatRoom.Api --startup-project src/ChatRoom.Api
+# only when intentionally creating a new schema migration
 dotnet dotnet-ef migrations add <Name> --project src/ChatRoom.Api --startup-project src/ChatRoom.Api
-dotnet dotnet-ef database update   --project src/ChatRoom.Api --startup-project src/ChatRoom.Api
 ```
-> The design-time factory needs `ConnectionStrings:Default` set (see above). `migrations add`
-> does not connect to the DB; `database update` does.
+Set `ConnectionStrings__Default` in the current shell for EF commands. The
+design-time factory does not read user-secrets. `migrations list` reports
+applied and pending versions; `has-pending-model-changes` detects model drift;
+`database update` applies pending migrations and
+is safe to repeat. Review generated SQL before applying it to a shared or
+production database. See `docs/database-deployment.md` for the controlled
+production sequence and rolling-deployment guidance.
 
 ## Tests
 ```powershell

@@ -688,8 +688,10 @@ dotnet test --filter PostgresConcurrencyTests
 ```
 The suite rewrites the database to its throwaway `chatroom_test`, builds the
 schema from the real EF migrations, and drops the schema after each test.
-A live API smoke test was also run against a fresh Postgres database
-(startup migrations applied all 18 migrations): register → login → profile →
+A historical live API smoke test was run against a fresh Postgres database
+(at that time, startup migrations applied all 18 migrations). Current API
+startup no longer applies migrations; follow `../database-deployment.md` first.
+The historical flow was register → login → profile →
 create room → preview → sessions → WS ticket connect → ping/pong all passed.
 
 **Tests:**

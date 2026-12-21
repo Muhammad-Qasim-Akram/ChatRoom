@@ -64,6 +64,7 @@ Read notifications are deleted after 30 days by the cleanup service
 Migration `AddNotificationFieldsAndMute` adds `type` (default `message`),
 `payload` (jsonb), `actor_id`, `read_at`, backfills from legacy columns
 (`type = notif_type`, `actor_id = sender_id`,
-`read_at = created_at` when read), and `room_members.muted_until`. The app
-applies pending migrations on startup (non-Testing environments), so existing
-Postgres databases pick the columns up without manual steps.
+`read_at = created_at` when read), and `room_members.muted_until`. Apply this
+and other pending changes through the reviewed EF migration workflow in
+`database-deployment.md`; API startup reports pending versions and does not
+apply them.

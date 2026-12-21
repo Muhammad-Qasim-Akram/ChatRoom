@@ -17,13 +17,34 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using System.Threading.RateLimiting;
 
-var builder = WebApplication.CreateBuilder(args);
+var seedSystemOnly = args.Any(argument =>
+    string.Equals(argument, "--seed-system", StringComparison.OrdinalIgnoreCase));
+var builderArgs = seedSystemOnly
+    ? args.Where(argument => !string.Equals(argument, "--seed-system", StringComparison.OrdinalIgnoreCase)).ToArray()
+    : args;
+var builder = WebApplication.CreateBuilder(builderArgs);
 
 // Load user secrets in every environment (CreateBuilder only adds them in
 // Development). On a deployed server no secrets file exists, so this is a
 // no-op there; locally it lets a Production run use the same secrets
 // (Jwt:SigningKey, ConnectionStrings:Default, Email:*, ...) without env vars.
 builder.Configuration.AddUserSecrets<Program>();
+
+// A seed-only operation uses only database configuration and never starts
+// hosted services or the HTTP listener.
+if (seedSystemOnly)
+{
+    var seedConnectionString = builder.Configuration.GetConnectionString("Default");
+    if (string.IsNullOrWhiteSpace(seedConnectionString))
+        throw new InvalidOperationException("ConnectionStrings:Default is not configured for system seeding.");
+
+    var seedOptions = new DbContextOptionsBuilder<AppDbContext>()
+        .UseNpgsql(seedConnectionString)
+        .Options;
+    await using var seedDb = new AppDbContext(seedOptions);
+    await DatabaseStartupInitializer.InitializeAsync(seedDb);
+    return;
+}
 
 // ---------------------------------------------------------------------------
 // SERVICES (dependency injection container).
@@ -438,55 +459,13 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 
-// Apply pending EF migrations on startup (non-Testing environments only;
-// tests replace the DbContext with SQLite + EnsureCreated).
+// Keep application record seeding separate from schema migration. Apply EF
+// migrations deliberately with `dotnet ef database update` before starting the API.
 if (!app.Environment.IsEnvironment("Testing"))
 {
     using var scope = app.Services.CreateScope();
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    await db.Database.MigrateAsync();
-
-    // Seed the system/bot user used for Robot rooms (idempotent).
-    var botUser = await db.Users.FirstOrDefaultAsync(u => u.Username == "robot", default);
-    if (botUser is null)
-    {
-        botUser = new User
-        {
-            Username = "robot",
-            NormalizedUsername = "ROBOT",
-            Email = "robot@chatroom.local",
-            NormalizedEmail = "ROBOT@CHATROOM.LOCAL",
-            Password = "",
-            IsActive = true,
-            IsSuperuser = false,
-            IsStaff = false,
-            DateJoined = DateTime.UtcNow,
-            DisplayName = "Robot",
-        };
-        db.Users.Add(botUser);
-        await db.SaveChangesAsync(default);
-    }
-
-    // Give the robot an online profile so it shows as online, not away.
-    // Runs every startup (idempotent): creates the profile if missing, otherwise
-    // re-marks IsOnline=true so an existing robot user never shows as away.
-    var botProfile = await db.UserProfiles.FirstOrDefaultAsync(p => p.UserId == botUser.Id, default);
-    if (botProfile is null)
-    {
-        db.UserProfiles.Add(new UserProfile
-        {
-            UserId = botUser.Id,
-            Bio = "ChatRoom assistant — I can chat, describe images, and speak voice notes.",
-            IsOnline = true,
-            LastSeen = DateTime.UtcNow,
-        });
-    }
-    else
-    {
-        botProfile.IsOnline = true;
-        botProfile.LastSeen = DateTime.UtcNow;
-    }
-    await db.SaveChangesAsync(default);
+    await DatabaseStartupInitializer.InitializeAsync(db);
 }
 
 // ---------------------------------------------------------------------------

@@ -184,7 +184,7 @@ ASP.NET Core API (:5086)
 Request pipeline (in order): forwarded headers → exception handling →
 Swagger (Development) → CORS → rate limiter → WebSockets → authentication →
 token-version check → authorization → controllers. EF Core migrations are
-applied automatically at startup outside the `Testing` environment.
+applied through the deliberate deployment workflow, never by API startup.
 
 **Sending a message:** the client sends a frame over the room WebSocket; the
 server validates (membership, grapheme length, burst/minute limits),
@@ -292,12 +292,30 @@ See `frontend/.env.production.example` for a production template.
 
 ### 1. Database
 
-Create the PostgreSQL database (the API applies EF Core migrations on
-startup outside `Testing`):
+Create or select the local PostgreSQL database. The API no longer applies
+schema migrations during startup; apply them explicitly before starting it:
 
 ```sql
 CREATE DATABASE chatapp_db;
 ```
+
+From `backend-aspnet/`, set the database connection for EF tools, restore the
+local tool manifest, inspect migration state, then apply pending migrations:
+
+```powershell
+cd backend-aspnet
+$env:ConnectionStrings__Default = "Host=localhost;Port=5432;Database=chatapp_db;Username=postgres;Password=YOUR_PASSWORD"
+dotnet tool restore
+dotnet dotnet-ef migrations list --project src/ChatRoom.Api --startup-project src/ChatRoom.Api
+dotnet dotnet-ef migrations has-pending-model-changes --project src/ChatRoom.Api --startup-project src/ChatRoom.Api
+dotnet dotnet-ef database update --project src/ChatRoom.Api --startup-project src/ChatRoom.Api
+dotnet run --project src/ChatRoom.Api
+```
+
+Normal non-Testing startup reports pending migrations and refuses to proceed
+until they are applied, then performs the idempotent Robot user/profile seed.
+To run only that seed before starting API instances, use
+`dotnet run --project src/ChatRoom.Api -- --seed-system`.
 
 ### 2. File storage (optional, local MinIO)
 
@@ -457,10 +475,12 @@ PostgreSQL schema (`chatapp_db`). Core areas:
 - **Calls:** call records, participants, usage accounting.
 - **Settings:** per-user settings (read receipts, auto-download media, …).
 
-Migrations live in `backend-aspnet/src/ChatRoom.Api/Migrations` and apply
-automatically on startup (outside `Testing`). Concurrency-sensitive paths
-(read pointers, counters, token rotation) are covered by PostgreSQL
-concurrency tests — see below.
+Migrations live in `backend-aspnet/src/ChatRoom.Api/Migrations` and are applied
+with the deliberate EF command documented above, not by API startup.
+See `backend-aspnet/docs/database-deployment.md` for SQL review, status checks,
+production rollout order, and backward-compatible migration guidance.
+Concurrency-sensitive paths (read pointers, counters, token rotation) are
+covered by PostgreSQL concurrency tests — see below.
 
 ---
 
@@ -539,6 +559,9 @@ Useful references:
 | Frontend typecheck / lint / build | `npm run typecheck` · `npm run lint` · `npm run build` |
 | Backend API | `dotnet run --project backend-aspnet/src/ChatRoom.Api/ChatRoom.Api.csproj` (`:5086`) |
 | Backend tests | `dotnet test backend-aspnet/tests/ChatRoom.Tests/ChatRoom.Tests.csproj` |
+| Migration status / apply | `dotnet dotnet-ef migrations list` / `dotnet dotnet-ef database update` (from `backend-aspnet/`) |
+| Review migration SQL | `dotnet dotnet-ef migrations script --idempotent --output migration-review.sql` (from `backend-aspnet/`) |
+| Seed system records | `dotnet run --project src/ChatRoom.Api -- --seed-system` (from `backend-aspnet/`) |
 | Local MinIO | `docker compose up -d` (`:9000` / console `:9001`) |
 | New EF migration | `dotnet ef migrations add <Name> --project backend-aspnet/src/ChatRoom.Api/ChatRoom.Api.csproj` |
 
