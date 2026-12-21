@@ -138,7 +138,7 @@ export default function AddMembersDialog({
             <span className="am-ic" aria-hidden="true">
               <UserPlusIcon />
             </span>
-            <p>Type one or more usernames, separated by commas or spaces. They’ll be added to this room right away.</p>
+            <p>Type one or more usernames, separated by commas or spaces. Valid names are added right away; anything that can't be added is listed below.</p>
           </div>
 
           <div className="am-field">
@@ -155,8 +155,8 @@ export default function AddMembersDialog({
               placeholder="e.g. alice, bob"
               autoComplete="off"
               spellCheck={false}
-              aria-invalid={error ? true : undefined}
-              aria-describedby={error ? "panelAddMemberError" : undefined}
+              aria-invalid={error || issues.length > 0 ? true : undefined}
+              aria-describedby={describedBy}
             />
             <div className="am-hint">
               <span>Commas or spaces both work.</span>
@@ -171,11 +171,24 @@ export default function AddMembersDialog({
                 {error}
               </p>
             ) : null}
+            {issues.length > 0 ? (
+              <div id="panelAddMemberIssues" className="am-issues" role="alert">
+                <div className="am-issues-title">{addedCount > 0 ? `Added ${addedCount}` : "Not added"}</div>
+                <ul className="am-issues-list">
+                  {issues.map((issue, index) => (
+                    <li key={`${issue.username}:${issue.reason}:${index}`}>
+                      <b>@{issue.username}</b>
+                      <span>{issueMessage(issue.reason)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
           </div>
         </div>
 
         <div className="am-foot">
-          <span className="am-state">{busy ? "Adding…" : "Press Enter to add"}</span>
+          <span className="am-state">{stateText}</span>
           <button type="button" id="panelAddMemberCancel" className="rs-pill rs-soft" onClick={onClose}>
             Cancel
           </button>

@@ -614,7 +614,7 @@ public class RoomsService : IRoomsService
         return $"joined {room.Name}";
     }
 
-        public async Task<RoomDto> AddMembersAsync(long userId, string slug, List<string> usernames, CancellationToken ct)
+        public async Task<AddMembersResponseDto> AddMembersAsync(long userId, string slug, List<string> usernames, CancellationToken ct)
         {
             var room = await _db.Rooms.Include(r => r.RoomMembers).FirstOrDefaultAsync(r => r.Slug == slug, ct)
                 ?? throw new ApiErrorException(StatusCodes.Status404NotFound, "room not found");

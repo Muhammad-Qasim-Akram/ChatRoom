@@ -56,6 +56,7 @@ import { parseUtc } from '../utils/time';
 import Conversation from './Conversation';
 import { LiveCallStage, RingingGrid } from './CallGrid';
 import type {
+  AddMemberSkipDto,
   CallDto,
   CallTokenResponse,
   CallType,
@@ -81,6 +82,18 @@ const REPORT_REASONS: { value: string; label: string }[] = [
   { value: 'impersonation', label: 'Impersonation' },
   { value: 'other', label: 'Other' },
 ];
+
+function addMemberErrorMessage(err: unknown): string {
+  const parsed = parseApiError(err, 'Could not add members.');
+  if (parsed.status === 403) return 'Only the room creator can add members.';
+  if (parsed.status === 404) return 'That room no longer exists.';
+  if (parsed.status === 409 && parsed.code === 'room_full') return 'The room is full.';
+  if (parsed.status === 400) {
+    if (/direct/i.test(parsed.message)) return "You can't add members to a direct message.";
+    if (/full/i.test(parsed.message)) return 'The room is full.';
+  }
+  return parsed.message;
+}
 
 interface ContactVM {
   username: string;
@@ -226,6 +239,8 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
   const [addMemberInput, setAddMemberInput] = useState('');
   const [addingMember, setAddingMember] = useState(false);
   const [memberError, setMemberError] = useState('');
+  const [memberIssues, setMemberIssues] = useState<AddMemberSkipDto[]>([]);
+  const [memberAddedCount, setMemberAddedCount] = useState(0);
   const toastTimer = useRef<number | undefined>(undefined);
   const startedAtRef = useRef<number>(0);
   const secondsRef = useRef(0);
@@ -260,7 +275,7 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
   const selectedRoomId = roomDetail?.id ?? selectedRoom?.id ?? null;
   const isOwner = !!roomDetail?.created_by && !!user && roomDetail.created_by === user.id;
   const isDirect = roomDetail?.type === 'direct' || selectedRoom?.type === 'direct';
-  const headerPeer: { username: string; display_name: string; avatar_url: string; is_online: boolean | null } | null =
+  const headerPeer: { username: string; display_name: string; avatar_url: string; is_online?: boolean | null } | null =
     selectedRoom?.peer ??
     (isDirect ? members.find((m) => m.username !== meUsername) ?? null : null);
 
@@ -658,16 +673,37 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
     if (names.length === 0) return false;
     setAddingMember(true);
     setMemberError('');
+    setMemberIssues([]);
+    setMemberAddedCount(0);
     try {
-      await addMembers(selectedSlug, names);
+      const res = await addMembers(selectedSlug, names);
+      const added = res.data.added ?? [];
+      const skipped = res.data.skipped ?? [];
       await refreshMembers(selectedSlug);
-      setAddMemberInput('');
-      setMemberError('');
-      setAddMemberOpen(false);
-      toast(`Added ${names.length === 1 ? names[0] : `${names.length} people`}`);
-      return true;
+
+      if (skipped.length === 0) {
+        if (added.length === 0) {
+          setAddMemberInput('');
+          setMemberError('No members were added.');
+          return false;
+        }
+        setAddMemberInput('');
+        setMemberError('');
+        setMemberIssues([]);
+        setMemberAddedCount(0);
+        setAddMemberOpen(false);
+        toast(`Added ${added.length === 1 ? added[0] : `${added.length} people`}`);
+        return true;
+      }
+
+      setMemberIssues(skipped);
+      setMemberAddedCount(added.length);
+      if (added.length > 0) setAddMemberInput('');
+      return false;
     } catch (err) {
-      setMemberError(parseApiError(err, 'Could not add members.').message);
+      setMemberIssues([]);
+      setMemberAddedCount(0);
+      setMemberError(addMemberErrorMessage(err));
       return false;
     } finally {
       setAddingMember(false);
@@ -678,11 +714,15 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
     setAddMemberOpen(false);
     setAddMemberInput('');
     setMemberError('');
+    setMemberIssues([]);
+    setMemberAddedCount(0);
   }
 
   function openAddMembers() {
     setAddMemberInput('');
     setMemberError('');
+    setMemberIssues([]);
+    setMemberAddedCount(0);
     setAddMemberOpen(true);
   }
 
@@ -2075,6 +2115,8 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
         open={addMemberOpen}
         input={addMemberInput}
         error={memberError}
+        issues={memberIssues}
+        addedCount={memberAddedCount}
         busy={addingMember}
         onInput={setAddMemberInput}
         onSubmit={() => void handleAddMembers(addMemberInput)}
