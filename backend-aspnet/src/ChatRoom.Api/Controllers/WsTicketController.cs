@@ -30,6 +30,8 @@ public sealed class WsTicketController : ControllerBase
     {
         if (request.Kind is not ("user" or "chat"))
             throw new ApiErrorException(StatusCodes.Status400BadRequest, "invalid_kind");
+        if (request.Kind == "chat" && string.IsNullOrWhiteSpace(request.RoomSlug))
+            throw new ApiErrorException(StatusCodes.Status400BadRequest, "room_slug_required");
 
         var userId = long.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
         var tokenVersion = int.TryParse(User.FindFirstValue("tv"), out var tv) ? tv : 0;

@@ -274,6 +274,7 @@ dotnet user-secrets set "LiveKit:ApiSecret" "..." --project backend-aspnet/src/C
 | `Requests:MaxPerDay` / `DeclineCooldownDays` / `ExpiryDays` / `FirstMessageMaxLength` | 20 / 7 / 30 / 300 |
 | `Reports:MaxPerDay` / `DetailsMaxLength` | 10 / 500 |
 | `WebSockets:TicketTtlSeconds` | 30 |
+| `WebSockets:AllowQueryToken` | `true` during client migration; set `false` in production after all supported clients use tickets |
 | Rate-limit policies (`Rooms:Join/Discover/MarkRead/Search/Profile`, …) | see `appsettings.json` |
 
 ### Frontend environment variables
@@ -471,8 +472,11 @@ concurrency tests — see below.
   outstanding access tokens.
 - Email link tokens (verify/reset/signup) are stored hashed, single-purpose,
   and expire after 30 minutes.
-- WebSocket auth uses short-lived tickets (30 s TTL) or access tokens;
-  expired sockets are closed and must re-authenticate.
+- WebSocket clients request short-lived, single-use tickets over authenticated
+  HTTPS. For backward compatibility, `WebSockets:AllowQueryToken` defaults to
+  `true`; after all supported clients have migrated, set
+  `WebSockets__AllowQueryToken=false` in production to reject access tokens in
+  WebSocket query strings. Expired sockets reauthenticate with a fresh ticket.
 - Uploads are content-sniffed server-side; downloads/avatars use presigned
   URLs with short TTLs. Secrets are provided via user-secrets/environment
   only — never commit them.

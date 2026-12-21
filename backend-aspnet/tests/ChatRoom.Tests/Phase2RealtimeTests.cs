@@ -5,6 +5,7 @@ using ChatRoom.Api.Data.Entities;
 using ChatRoom.Api.Realtime;
 using ChatRoom.Api.Services;
 using ChatRoom.Api.Storage;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Xunit;
@@ -54,9 +55,114 @@ public class Phase2RealtimeTests : IAsyncLifetime
         var frame = await TestWebSocket.ReceiveTypeAsync(ws, "message", cts.Token);
         Assert.Equal("via ticket", frame.GetProperty("message").GetString());
 
+        var reauthResponse = await alice.PostAsJsonAsync("/api/ws/ticket", new { kind = "chat", room_slug = slug });
+        var reauthTicket = (await reauthResponse.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("ticket").GetString()!;
+        await TestWebSocket.SendAsync(ws, JsonSerializer.Serialize(new { type = "reauth", ticket = reauthTicket }));
+        Assert.Equal("reauth_ok", (await TestWebSocket.ReceiveTypeAsync(ws, "reauth_ok", cts.Token))
+            .GetProperty("type").GetString());
+
         // Single-use: reusing the consumed ticket fails the upgrade.
         await Assert.ThrowsAnyAsync<Exception>(() =>
             TestWebSocket.ConnectAsync(_factory.Server, $"/ws/chat/{slug}/?ticket={Uri.EscapeDataString(ticket)}"));
+
+        // A reconnect obtains a fresh ticket and can authenticate normally.
+        var reconnectTicketResponse = await alice.PostAsJsonAsync("/api/ws/ticket", new { kind = "chat", room_slug = slug });
+        var reconnectTicket = (await reconnectTicketResponse.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("ticket").GetString()!;
+        using var reconnect = await TestWebSocket.ConnectAsync(
+            _factory.Server, $"/ws/chat/{slug}/?ticket={Uri.EscapeDataString(reconnectTicket)}");
+        await TestWebSocket.SendAsync(reconnect, "{\"type\":\"ping\"}");
+        using var reconnectCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Assert.Equal("pong", (await TestWebSocket.ReceiveTypeAsync(reconnect, "pong", reconnectCts.Token))
+            .GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public async Task Ticket_UserSocket_AndReauthentication_Work()
+    {
+        var (aliceTok, _, _) = await IntegrationHelpers.RegisterAndLoginAsync(
+            _factory, "alice", "a@x.com");
+        var alice = Authed(aliceTok);
+        var firstResponse = await alice.PostAsJsonAsync("/api/ws/ticket", new
+        {
+            kind = "user", client_id = "alice-client",
+        });
+        firstResponse.EnsureSuccessStatusCode();
+        var firstTicket = (await firstResponse.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("ticket").GetString()!;
+        using var socket = await TestWebSocket.ConnectAsync(
+            _factory.Server, $"/ws/user/?ticket={Uri.EscapeDataString(firstTicket)}&client_id=alice-client");
+
+        var reauthResponse = await alice.PostAsJsonAsync("/api/ws/ticket", new
+        {
+            kind = "user", client_id = "alice-client",
+        });
+        reauthResponse.EnsureSuccessStatusCode();
+        var reauthTicket = (await reauthResponse.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("ticket").GetString()!;
+        await TestWebSocket.SendAsync(socket, JsonSerializer.Serialize(new { type = "reauth", ticket = reauthTicket }));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Assert.Equal("reauth_ok", (await TestWebSocket.ReceiveTypeAsync(socket, "reauth_ok", cts.Token))
+            .GetProperty("type").GetString());
+
+        var wrongBindingResponse = await alice.PostAsJsonAsync("/api/ws/ticket", new
+        {
+            kind = "user", client_id = "other-client",
+        });
+        wrongBindingResponse.EnsureSuccessStatusCode();
+        var wrongBindingTicket = (await wrongBindingResponse.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("ticket").GetString()!;
+        await TestWebSocket.SendAsync(socket, JsonSerializer.Serialize(new { type = "reauth", ticket = wrongBindingTicket }));
+        Assert.Equal("reauth_failed", (await TestWebSocket.ReceiveTypeAsync(socket, "reauth_failed", cts.Token))
+            .GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public async Task Ticket_RejectsWrongRoomAndClientBinding()
+    {
+        var (aliceTok, _, slug, _) = await DirectRoomAsync();
+        var alice = Authed(aliceTok);
+        var response = await alice.PostAsJsonAsync("/api/ws/ticket", new
+        {
+            kind = "chat", room_slug = slug, client_id = "expected-client",
+        });
+        response.EnsureSuccessStatusCode();
+        var ticket = (await response.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("ticket").GetString()!;
+
+        await Assert.ThrowsAnyAsync<Exception>(() => TestWebSocket.ConnectAsync(
+            _factory.Server,
+            $"/ws/chat/not-{slug}/?ticket={Uri.EscapeDataString(ticket)}&client_id=expected-client"));
+
+        response = await alice.PostAsJsonAsync("/api/ws/ticket", new
+        {
+            kind = "chat", room_slug = slug, client_id = "expected-client",
+        });
+        ticket = (await response.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("ticket").GetString()!;
+        await Assert.ThrowsAnyAsync<Exception>(() => TestWebSocket.ConnectAsync(
+            _factory.Server,
+            $"/ws/chat/{slug}/?ticket={Uri.EscapeDataString(ticket)}&client_id=other-client"));
+    }
+
+    [Fact]
+    public async Task Ticket_RevokedUser_IsRejected()
+    {
+        var (aliceTok, _, slug, _) = await DirectRoomAsync();
+        var alice = Authed(aliceTok);
+        var response = await alice.PostAsJsonAsync("/api/ws/ticket", new { kind = "chat", room_slug = slug });
+        var ticket = (await response.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("ticket").GetString()!;
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var versionCache = scope.ServiceProvider.GetRequiredService<ITokenVersionCache>();
+            var aliceId = await scope.ServiceProvider.GetRequiredService<ChatRoom.Api.Data.AppDbContext>()
+                .Users.Where(user => user.Username == "alice").Select(user => user.Id).SingleAsync();
+            await versionCache.IncrementTokenVersionAsync(aliceId, CancellationToken.None);
+        }
+        await Assert.ThrowsAnyAsync<Exception>(() => TestWebSocket.ConnectAsync(
+            _factory.Server, $"/ws/chat/{slug}/?ticket={Uri.EscapeDataString(ticket)}"));
     }
 
     [Fact]
@@ -234,6 +340,24 @@ public class Phase2RealtimeTests : IAsyncLifetime
 public class Phase2UnitTests
 {
     [Fact]
+    public void Ticket_ConcurrentConsumption_AllowsExactlyOneConsumer()
+    {
+        var service = new InMemoryWsTicketService();
+        var ticket = service.Create(new WsTicketInfo(
+            1, 0, DateTime.UtcNow.AddMinutes(15), null, "chat", "general", null));
+        var successes = 0;
+        Parallel.For(0, 128, index =>
+        {
+            if (service.TryConsume(ticket, "chat", out var consumed))
+            {
+                Assert.NotNull(consumed);
+                Interlocked.Increment(ref successes);
+            }
+        });
+        Assert.Equal(1, successes);
+    }
+
+    [Fact]
     public void Ticket_SingleUse_KindMismatchNotBurned_ExpiredRejected()
     {
         var svc = new InMemoryWsTicketService(new WebSocketsOptions { TicketTtlSeconds = 30 });
@@ -270,5 +394,45 @@ public class Phase2UnitTests
         Assert.Contains("\"deduped\":true", f2);
         Assert.Contains("\"message_id\":", f1);
         Assert.Equal(1, await db.Messages.CountAsync());
+    }
+}
+
+public class WebSocketCompatibilityTests
+{
+    [Fact]
+    public async Task LegacyQueryTokenCanBeDisabledWhileTicketsRemainSupported()
+    {
+        Environment.SetEnvironmentVariable("WebSockets__AllowQueryToken", "false");
+        try
+        {
+            using var factory = new CustomWebApplicationFactory();
+            factory.EnsureDb();
+            var (token, userId, _) = await IntegrationHelpers.RegisterAndLoginAsync(
+                factory, "compatuser", "compat@example.test");
+            using var client = factory.CreateClient();
+            client.DefaultRequestHeaders.Authorization = new("Bearer", token);
+            var roomResponse = await client.PostAsJsonAsync("/api/chat/rooms/", new { name = "Compatibility" });
+            roomResponse.EnsureSuccessStatusCode();
+            var room = await roomResponse.Content.ReadFromJsonAsync<JsonElement>();
+            var slug = room.GetProperty("slug").GetString()!;
+
+            await Assert.ThrowsAnyAsync<Exception>(() => TestWebSocket.ConnectAsync(
+                factory.Server, $"/ws/chat/{slug}/?token={Uri.EscapeDataString(token)}"));
+
+            var response = await client.PostAsJsonAsync("/api/ws/ticket", new
+            {
+                kind = "chat", room_slug = slug,
+            });
+            response.EnsureSuccessStatusCode();
+            var ticket = (await response.Content.ReadFromJsonAsync<JsonElement>())
+                .GetProperty("ticket").GetString()!;
+            using var socket = await TestWebSocket.ConnectAsync(
+                factory.Server, $"/ws/chat/{slug}/?ticket={Uri.EscapeDataString(ticket)}");
+            Assert.True(userId > 0);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("WebSockets__AllowQueryToken", null);
+        }
     }
 }

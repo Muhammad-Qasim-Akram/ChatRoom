@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 import { useAuth } from './AuthContext';
 import { tokenStore } from '../auth/tokenStore';
 import { refreshAccessToken } from '../auth/session';
+import { requestWsTicket } from '../api/wsTicket';
 import { assertNever } from '../types';
 import type { CallStatus, CallType, UserServerFrame } from '../types';
 
@@ -191,57 +192,97 @@ export function UserRealtimeProvider({ children }: { children: React.ReactNode }
     let socket: WebSocket | null = null;
     let reconnectTimer: number | undefined;
     let pingTimer: number | undefined;
+    let connecting = false;
+    let reauthPending = false;
 
-    const connect = () => {
+    const scheduleReconnect = () => {
       if (disposed) return;
-      const wsUrl = process.env.REACT_APP_WS_URL || 'ws://localhost:5086';
-      const current = new WebSocket(
-        `${wsUrl}/ws/user/?token=${encodeURIComponent(accessToken)}&client_id=${encodeURIComponent(clientId)}`
-      );
-      socket = current;
-
-      current.onopen = () => {
-        if (!disposed) {
-          setConnected(true);
-          window.clearInterval(pingTimer);
-          pingTimer = window.setInterval(() => {
-            if (current.readyState === WebSocket.OPEN) {
-              try {
-                current.send(JSON.stringify({ type: 'ping' }));
-              } catch {
-                // ignore
-              }
-            }
-          }, 20000);
-        }
-      };
-      current.onmessage = (event: MessageEvent<string>) => {
-        if (typeof event.data === 'string' && event.data.includes('auth_expiring')) {
-          void refreshAccessToken(tokenStore.getAccess()).catch(() => undefined);
-          return;
-        }
-        try {
-          const frame = decodeFrame(JSON.parse(event.data) as unknown);
-          setFrames((framesCurrent) => appendFrame(framesCurrent, frame));
-        } catch (error) {
-          console.error('Could not decode user WebSocket frame.', error);
-        }
-      };
-      current.onclose = () => {
-        window.clearInterval(pingTimer);
-        if (socket === current) socket = null;
-        if (!disposed) {
-          setConnected(false);
-          window.clearTimeout(reconnectTimer);
-          reconnectTimer = window.setTimeout(connect, 1500);
-        }
-      };
-      current.onerror = () => {
-        if (!disposed) setConnected(false);
-      };
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = window.setTimeout(() => void connect(), 1500);
     };
 
-    connect();
+    const reauthenticate = async (current: WebSocket) => {
+      if (reauthPending) return;
+      reauthPending = true;
+      try {
+        await refreshAccessToken(tokenStore.getAccess());
+        const ticket = await requestWsTicket('user', { clientId });
+        if (!disposed && current === socket && current.readyState === WebSocket.OPEN) {
+          current.send(JSON.stringify({ type: 'reauth', ticket }));
+        }
+      } catch {
+        current.close();
+      }
+    };
+
+    const connect = async () => {
+      if (disposed || connecting || socket?.readyState === WebSocket.OPEN) return;
+      connecting = true;
+      try {
+        const ticket = await requestWsTicket('user', { clientId });
+        if (disposed) return;
+        const wsUrl = process.env.REACT_APP_WS_URL || 'ws://localhost:5086';
+        const current = new WebSocket(
+          `${wsUrl}/ws/user/?ticket=${encodeURIComponent(ticket)}&client_id=${encodeURIComponent(clientId)}`
+        );
+        socket = current;
+        connecting = false;
+
+        current.onopen = () => {
+          if (!disposed) {
+            setConnected(true);
+            window.clearInterval(pingTimer);
+            pingTimer = window.setInterval(() => {
+              if (current.readyState === WebSocket.OPEN) {
+                try {
+                  current.send(JSON.stringify({ type: 'ping' }));
+                } catch {
+                  // ignore
+                }
+              }
+            }, 20000);
+          }
+        };
+        current.onmessage = (event: MessageEvent<string>) => {
+          try {
+            const value = JSON.parse(event.data) as unknown;
+            if (isRecord(value) && value.type === 'auth_expiring') {
+              void reauthenticate(current);
+              return;
+            }
+            if (isRecord(value) && value.type === 'reauth_ok') {
+              reauthPending = false;
+              return;
+            }
+            if (isRecord(value) && value.type === 'reauth_failed') {
+              current.close();
+              return;
+            }
+            const frame = decodeFrame(value);
+            setFrames((framesCurrent) => appendFrame(framesCurrent, frame));
+          } catch (error) {
+            console.error('Could not decode user WebSocket frame.', error);
+          }
+        };
+        current.onclose = () => {
+          window.clearInterval(pingTimer);
+          if (socket === current) socket = null;
+          reauthPending = false;
+          if (!disposed) {
+            setConnected(false);
+            scheduleReconnect();
+          }
+        };
+        current.onerror = () => {
+          if (!disposed) setConnected(false);
+        };
+      } catch {
+        connecting = false;
+        scheduleReconnect();
+      }
+    };
+
+    void connect();
 
     return () => {
       disposed = true;

@@ -173,7 +173,7 @@ public class ChatWebSocketMiddleware
                 if (result.MessageType != WebSocketMessageType.Text || !result.EndOfMessage) continue;
 
                 var text = Encoding.UTF8.GetString(buffer, 0, result.Count);
-                await HandleControlFrameAsync(connection, text, "user", tickets);
+                await HandleControlFrameAsync(connection, text, "user", tickets, null, connection.ClientId);
             }
         }
         finally
@@ -238,7 +238,7 @@ public class ChatWebSocketMiddleware
                 {
                     var reauthTicket = root.TryGetProperty("ticket", out var rt) && rt.ValueKind == JsonValueKind.String
                         ? rt.GetString() ?? "" : "";
-                    await HandleReauthAsync(connection, reauthTicket, "chat", tickets);
+                    await HandleReauthAsync(connection, reauthTicket, "chat", tickets, room.Slug, null);
                     continue;
                 }
 
@@ -473,7 +473,13 @@ public class ChatWebSocketMiddleware
         }
     }
 
-    private async Task HandleControlFrameAsync(RoomConnection connection, string text, string kind, IWsTicketService tickets)
+    private async Task HandleControlFrameAsync(
+        RoomConnection connection,
+        string text,
+        string kind,
+        IWsTicketService tickets,
+        string? roomSlug,
+        string? clientId)
     {
         JsonDocument doc;
         try { doc = JsonDocument.Parse(text); }
@@ -491,16 +497,25 @@ public class ChatWebSocketMiddleware
             {
                 var reauthTicket = root.TryGetProperty("ticket", out var rt) && rt.ValueKind == JsonValueKind.String
                     ? rt.GetString() ?? "" : "";
-                await HandleReauthAsync(connection, reauthTicket, kind, tickets);
+                await HandleReauthAsync(connection, reauthTicket, kind, tickets, roomSlug, clientId);
             }
         }
     }
 
-    private static async Task HandleReauthAsync(RoomConnection connection, string ticket, string kind, IWsTicketService tickets)
+    private static async Task HandleReauthAsync(
+        RoomConnection connection,
+        string ticket,
+        string kind,
+        IWsTicketService tickets,
+        string? roomSlug,
+        string? clientId)
     {
         var ok = tickets.TryConsume(ticket, kind, out var info) && info is not null
             && info.UserId == connection.UserId
-            && (connection.TokenVersion == 0 || info.TokenVersion == connection.TokenVersion);
+            && (connection.TokenVersion == 0 || info.TokenVersion == connection.TokenVersion)
+            && (info.RoomSlug is null || (roomSlug is not null &&
+                string.Equals(info.RoomSlug, roomSlug, StringComparison.OrdinalIgnoreCase)))
+            && (info.ClientId is null || string.Equals(info.ClientId, clientId, StringComparison.Ordinal));
         if (ok)
         {
             connection.ExpiresAt = info!.AccessExpiresAt;

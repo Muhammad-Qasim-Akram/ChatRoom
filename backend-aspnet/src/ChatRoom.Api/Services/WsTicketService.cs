@@ -52,7 +52,10 @@ public sealed class InMemoryWsTicketService : IWsTicketService
         var key = Hash(ticket);
         if (!_tickets.TryGetValue(key, out var entry)) return false;
         if (entry.Info.Kind != kind) return false; // wrong socket kind: do not burn the ticket
-        _tickets.TryRemove(key, out _); // single-use
+        // A successful removal is the single-use claim; concurrent callers that
+        // observed the entry above must not proceed after another caller wins.
+        if (!_tickets.TryRemove(key, out var removed)) return false;
+        entry = removed;
         if (entry.ExpiresAt <= DateTime.UtcNow) return false;
         info = entry.Info;
         return true;

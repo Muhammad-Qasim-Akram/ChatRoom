@@ -3,6 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import { tokenStore } from '../auth/tokenStore';
 import { refreshAccessToken } from '../auth/session';
 import { deleteMessage, getMessages, getRoom, markRead, translateMessage } from '../api/chat';
+import { requestWsTicket } from '../api/wsTicket';
 import { compressImage, compressVideo, fetchDownloadBlob, getDownloadUrl, getThumbnailUrl, saveBlobAs, saveBlobWithPicker, uploadFile } from '../api/files';
 import { parseUtc } from '../utils/time';
 import { emojiOnlyGraphemes, splitEmojiRuns } from '../utils/emoji';
@@ -1062,46 +1063,59 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
   const wsPingRef = useRef<number | undefined>(undefined);
   const wsConnectPromiseRef = useRef<Promise<boolean> | null>(null);
   const wsResolveRef = useRef<((ok: boolean) => void) | null>(null);
+  const wsReauthPendingRef = useRef(false);
   const startConnectionRef = useRef<() => Promise<boolean>>(async () => false);
 
   const startConnection = useCallback((): Promise<boolean> => {
     const existing = wsRef.current;
     if (existing && existing.readyState === WebSocket.OPEN) return Promise.resolve(true);
-    if (
-      existing &&
-      existing.readyState === WebSocket.CONNECTING &&
-      wsConnectPromiseRef.current
-    ) {
+    if (wsConnectPromiseRef.current) {
       return wsConnectPromiseRef.current;
     }
     if (!slug) return Promise.resolve(false);
-    const token = tokenStore.getAccess() ?? accessToken;
-    if (!token) return Promise.resolve(false);
     const gen = ++wsGenRef.current;
-    const wsUrl = process.env.REACT_APP_WS_URL || 'ws://localhost:5086';
-    const ws = new WebSocket(`${wsUrl}/ws/chat/${slug}/?token=${encodeURIComponent(token)}`);
-    wsRef.current = ws;
+    let settleAttempt!: (ok: boolean) => void;
     const promise = new Promise<boolean>((resolve) => {
-      wsResolveRef.current = resolve;
+      settleAttempt = resolve;
     });
+    wsResolveRef.current = settleAttempt;
     wsConnectPromiseRef.current = promise;
-    ws.onopen = () => {
-      if (gen === wsGenRef.current) {
-        wsResolveRef.current?.(true);
-        window.clearInterval(wsPingRef.current);
-        wsPingRef.current = window.setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            try {
-              ws.send(JSON.stringify({ type: 'ping' }));
-            } catch {
-              // ignore
-            }
-          }
-        }, 20000);
+    const resolveConnection = (ok: boolean) => {
+      settleAttempt(ok);
+      if (wsConnectPromiseRef.current === promise) {
+        wsResolveRef.current = null;
+        wsConnectPromiseRef.current = null;
       }
     };
 
-    ws.onmessage = (event) => {
+    void (async () => {
+      try {
+        const ticket = await requestWsTicket('chat', { roomSlug: slug });
+        if (gen !== wsGenRef.current) {
+          resolveConnection(false);
+          return;
+        }
+        const wsUrl = process.env.REACT_APP_WS_URL || 'ws://localhost:5086';
+        const ws = new WebSocket(`${wsUrl}/ws/chat/${slug}/?ticket=${encodeURIComponent(ticket)}`);
+        wsRef.current = ws;
+        ws.onopen = () => {
+          if (gen === wsGenRef.current) {
+            resolveConnection(true);
+            wsReauthPendingRef.current = false;
+            window.clearInterval(wsPingRef.current);
+            wsPingRef.current = window.setInterval(() => {
+              if (ws.readyState === WebSocket.OPEN) {
+                try {
+                  ws.send(JSON.stringify({ type: 'ping' }));
+                } catch {
+                  // ignore
+                }
+              }
+            }, 20000);
+          }
+        };
+
+        ws.onmessage = (event) => {
       let data: Record<string, unknown>;
       try {
         data = JSON.parse(event.data as string) as Record<string, unknown>;
@@ -1110,7 +1124,24 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       }
       const type = typeof data.type === 'string' ? data.type : '';
       if (type === 'auth_expiring') {
-        void refreshAccessToken(tokenStore.getAccess()).catch(() => undefined);
+        if (wsReauthPendingRef.current) return;
+        wsReauthPendingRef.current = true;
+        void refreshAccessToken(tokenStore.getAccess())
+          .then(() => requestWsTicket('chat', { roomSlug: slug }))
+          .then((reauthTicket) => {
+            if (gen === wsGenRef.current && ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'reauth', ticket: reauthTicket }));
+            }
+          })
+          .catch(() => ws.close());
+        return;
+      }
+      if (type === 'reauth_ok') {
+        wsReauthPendingRef.current = false;
+        return;
+      }
+      if (type === 'reauth_failed') {
+        ws.close();
         return;
       }
       if (type === 'message') {
@@ -1223,23 +1254,34 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           );
         }
       }
-    };
-    ws.onerror = () => {
-      if (gen === wsGenRef.current) wsResolveRef.current?.(false);
-    };
-    ws.onclose = () => {
-      window.clearInterval(wsPingRef.current);
-      if (wsRef.current === ws) wsRef.current = null;
-      if (gen === wsGenRef.current) {
-        wsResolveRef.current?.(false);
-        window.clearTimeout(wsReconnectTimerRef.current);
-        wsReconnectTimerRef.current = window.setTimeout(() => {
-          if (gen === wsGenRef.current) void startConnectionRef.current();
-        }, 1200);
+        };
+        ws.onerror = () => {
+          if (gen === wsGenRef.current) settleAttempt(false);
+        };
+        ws.onclose = () => {
+          window.clearInterval(wsPingRef.current);
+          wsReauthPendingRef.current = false;
+          if (wsRef.current === ws) wsRef.current = null;
+          if (gen === wsGenRef.current) {
+            resolveConnection(false);
+            window.clearTimeout(wsReconnectTimerRef.current);
+            wsReconnectTimerRef.current = window.setTimeout(() => {
+              if (gen === wsGenRef.current) void startConnectionRef.current();
+            }, 1200);
+          }
+        };
+      } catch {
+        if (gen === wsGenRef.current) {
+          resolveConnection(false);
+          window.clearTimeout(wsReconnectTimerRef.current);
+          wsReconnectTimerRef.current = window.setTimeout(() => {
+            if (gen === wsGenRef.current) void startConnectionRef.current();
+          }, 1200);
+        }
       }
-    };
+    })();
     return promise;
-  }, [slug, accessToken, meUsername, onToast]);
+  }, [slug, meUsername, onToast]);
   startConnectionRef.current = startConnection;
 
   const ensureConnected = useCallback(async (): Promise<boolean> => {
@@ -1264,6 +1306,8 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       window.clearTimeout(wsReconnectTimerRef.current);
       window.clearInterval(wsPingRef.current);
       wsResolveRef.current?.(false);
+      wsResolveRef.current = null;
+      wsConnectPromiseRef.current = null;
       const ws = wsRef.current;
       wsRef.current = null;
       wsConnectPromiseRef.current = null;
