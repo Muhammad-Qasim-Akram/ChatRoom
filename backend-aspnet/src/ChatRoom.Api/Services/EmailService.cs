@@ -65,7 +65,9 @@ public class ConsoleEmailSender : IEmailSender
 
     public Task SendAsync(string toEmail, string subject, string htmlBody, string textBody, CancellationToken ct)
     {
-        _logger.LogInformation("=== EMAIL (ConsoleEmailSender) ===\nTo: {Email}\nSubject: {Subject}\n\nText Body:\n{TextBody}\n\nHTML Body:\n{HtmlBody}\n==================================", toEmail, subject, textBody, htmlBody);
+        // Email bodies can contain live account-action URLs and one-time tokens.
+        // Keep console delivery metadata useful without writing those secrets to logs.
+        _logger.LogInformation("Console email queued for {Email} with subject: {Subject}", toEmail, subject);
         return Task.CompletedTask;
     }
 }

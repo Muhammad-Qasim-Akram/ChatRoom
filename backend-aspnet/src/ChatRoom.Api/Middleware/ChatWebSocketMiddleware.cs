@@ -16,7 +16,7 @@ using Microsoft.IdentityModel.Tokens;
 namespace ChatRoom.Api.Middleware;
 
 // Raw WebSocket endpoint at the SAME path the Django Channels consumer used:
-//   ws/chat/{room_slug}/?token=<access>
+//   ws/chat/{room_slug}/?ticket=<single-use ticket>
 // It speaks the SAME JSON frames (message / reaction / user_join / user_leave).
 // All fan-out goes through IRoomConnectionManager, so this can be swapped for
 // SignalR later without touching the frontend.
@@ -75,7 +75,7 @@ public class ChatWebSocketMiddleware
             return;
         }
 
-        // 1) Authenticate via ?ticket= (Phase 2) or ?token= when allowed.
+        // 1) Authenticate via a single-use ticket, or an explicitly enabled legacy token.
         var auth = await AuthenticateAsync(context, "chat", slug);
         if (auth.User is null)
         {
@@ -358,7 +358,7 @@ public class ChatWebSocketMiddleware
             return new SocketAuth(ticketUser, info.AccessExpiresAt, info.FamilyId, info.ClientId);
         }
 
-        // Legacy ?token= path, kept behind WebSockets:AllowQueryToken (default true).
+        // Legacy ?token= path, disabled by default and retained only for controlled migration.
         var wsOptions = context.RequestServices.GetRequiredService<IOptions<WebSocketsOptions>>().Value;
         if (!wsOptions.AllowQueryToken)
             return new SocketAuth(null, null, null, null);

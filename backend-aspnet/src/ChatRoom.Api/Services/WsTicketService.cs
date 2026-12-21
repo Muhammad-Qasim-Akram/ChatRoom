@@ -25,7 +25,7 @@ public interface IWsTicketService
 
 public sealed class WebSocketsOptions
 {
-    public bool AllowQueryToken { get; set; } = true;
+    public bool AllowQueryToken { get; set; } = false;
     public int TicketTtlSeconds { get; set; } = 30;
 }
 

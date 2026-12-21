@@ -274,7 +274,7 @@ dotnet user-secrets set "LiveKit:ApiSecret" "..." --project backend-aspnet/src/C
 | `Requests:MaxPerDay` / `DeclineCooldownDays` / `ExpiryDays` / `FirstMessageMaxLength` | 20 / 7 / 30 / 300 |
 | `Reports:MaxPerDay` / `DetailsMaxLength` | 10 / 500 |
 | `WebSockets:TicketTtlSeconds` | 30 |
-| `WebSockets:AllowQueryToken` | `true` during client migration; set `false` in production after all supported clients use tickets |
+| `WebSockets:AllowQueryToken` | `false`; set `true` only for a controlled legacy-client migration |
 | Rate-limit policies (`Rooms:Join/Discover/MarkRead/Search/Profile`, …) | see `appsettings.json` |
 
 ### Frontend environment variables
@@ -493,10 +493,11 @@ covered by PostgreSQL concurrency tests — see below.
 - Email link tokens (verify/reset/signup) are stored hashed, single-purpose,
   and expire after 30 minutes.
 - WebSocket clients request short-lived, single-use tickets over authenticated
-  HTTPS. For backward compatibility, `WebSockets:AllowQueryToken` defaults to
-  `true`; after all supported clients have migrated, set
-  `WebSockets__AllowQueryToken=false` in production to reject access tokens in
-  WebSocket query strings. Expired sockets reauthenticate with a fresh ticket.
+  HTTPS. `WebSockets:AllowQueryToken` defaults to `false`, so JWTs in query
+  strings are rejected. Set `WebSockets__AllowQueryToken=true` only as a
+  temporary, controlled compatibility override while migrating a legacy client;
+  return it to `false` after that client moves to tickets. Expired sockets
+  reauthenticate with a fresh ticket.
 - Uploads are content-sniffed server-side; downloads/avatars use presigned
   URLs with short TTLs. Secrets are provided via user-secrets/environment
   only — never commit them.

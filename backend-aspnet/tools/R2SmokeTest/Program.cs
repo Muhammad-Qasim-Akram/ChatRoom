@@ -348,8 +348,16 @@ async Task<string> PutPartAsync(string url, byte[] bytes, int offset, int count)
 async Task<(long MessageId, long AttachmentId)> SendMessageAsync(
     string token, string slug, long uploadId, string name)
 {
+    var ticketResponse = await ApiJsonAsync(HttpMethod.Post, "/api/ws/ticket", token, new
+    {
+        kind = "chat",
+        room_slug = slug,
+    });
+    RequireStatus(ticketResponse, HttpStatusCode.OK, "requesting a WebSocket ticket");
+    var ticket = ticketResponse.Body!.Value.GetProperty("ticket").GetString()!;
+
     using var socket = new ClientWebSocket();
-    var uri = new Uri($"ws://localhost:5086/ws/chat/{slug}/?token={Uri.EscapeDataString(token)}");
+    var uri = new Uri($"ws://localhost:5086/ws/chat/{slug}/?ticket={Uri.EscapeDataString(ticket)}");
     await socket.ConnectAsync(uri, CancellationToken.None);
     var frame = JsonSerializer.Serialize(new
     {

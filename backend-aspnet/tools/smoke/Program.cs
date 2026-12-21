@@ -162,7 +162,9 @@ try
     await Step("send message with attachment over WebSocket", async () =>
     {
         using var ws = new ClientWebSocket();
-        await ws.ConnectAsync(new Uri($"ws://localhost:5080/ws/chat/{State.Slug}/?token={State.A.Token}"), CancellationToken.None);
+        var ticketResponse = await PostJson(State.A.Token, "/api/ws/ticket", new { kind = "chat", room_slug = State.Slug });
+        var ticket = ticketResponse.GetProperty("ticket").GetString()!;
+        await ws.ConnectAsync(new Uri($"ws://localhost:5080/ws/chat/{State.Slug}/?ticket={Uri.EscapeDataString(ticket)}"), CancellationToken.None);
         var frame = JsonSerializer.Serialize(new
         {
             type = "message", message = "smoke",

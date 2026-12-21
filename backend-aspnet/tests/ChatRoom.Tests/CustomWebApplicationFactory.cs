@@ -43,6 +43,10 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
         Environment.SetEnvironmentVariable("ConnectionStrings__Default", "Host=localhost;Database=test;Username=test;Password=test");
         Environment.SetEnvironmentVariable("Auth__RequireVerifiedEmail", "false");
         Environment.SetEnvironmentVariable("Auth__LegacyRegistrationEnabled", "true");
+        // Older protocol tests intentionally exercise query-token compatibility.
+        // A test can explicitly set false before constructing this factory.
+        if (Environment.GetEnvironmentVariable("WebSockets__AllowQueryToken") is null)
+            Environment.SetEnvironmentVariable("WebSockets__AllowQueryToken", "true");
         // Disable rate limiting for tests - high limits + 1 second windows
         Environment.SetEnvironmentVariable("Auth__Login__PermitLimit", "1000");
         Environment.SetEnvironmentVariable("Auth__Login__WindowSeconds", "1");

@@ -402,6 +402,12 @@ public class Phase2UnitTests
 public class WebSocketCompatibilityTests
 {
     [Fact]
+    public void LegacyQueryTokenAuthenticationIsDisabledByDefault()
+    {
+        Assert.False(new WebSocketsOptions().AllowQueryToken);
+    }
+
+    [Fact]
     public async Task LegacyQueryTokenCanBeDisabledWhileTicketsRemainSupported()
     {
         Environment.SetEnvironmentVariable("WebSockets__AllowQueryToken", "false");
@@ -420,6 +426,8 @@ public class WebSocketCompatibilityTests
 
             await Assert.ThrowsAnyAsync<Exception>(() => TestWebSocket.ConnectAsync(
                 factory.Server, $"/ws/chat/{slug}/?token={Uri.EscapeDataString(token)}"));
+            await Assert.ThrowsAnyAsync<Exception>(() => TestWebSocket.ConnectAsync(
+                factory.Server, $"/ws/user/?token={Uri.EscapeDataString(token)}&client_id=compat-client"));
 
             var response = await client.PostAsJsonAsync("/api/ws/ticket", new
             {
@@ -430,11 +438,40 @@ public class WebSocketCompatibilityTests
                 .GetProperty("ticket").GetString()!;
             using var socket = await TestWebSocket.ConnectAsync(
                 factory.Server, $"/ws/chat/{slug}/?ticket={Uri.EscapeDataString(ticket)}");
+
+            var userTicketResponse = await client.PostAsJsonAsync("/api/ws/ticket", new
+            {
+                kind = "user", client_id = "compat-client",
+            });
+            userTicketResponse.EnsureSuccessStatusCode();
+            var userTicket = (await userTicketResponse.Content.ReadFromJsonAsync<JsonElement>())
+                .GetProperty("ticket").GetString()!;
+            using var userSocket = await TestWebSocket.ConnectAsync(
+                factory.Server, $"/ws/user/?ticket={Uri.EscapeDataString(userTicket)}&client_id=compat-client");
             Assert.True(userId > 0);
         }
         finally
         {
             Environment.SetEnvironmentVariable("WebSockets__AllowQueryToken", null);
         }
+    }
+
+    [Fact]
+    public async Task InvalidTicketDoesNotFallBackToValidLegacyQueryToken()
+    {
+        using var factory = new CustomWebApplicationFactory();
+        factory.EnsureDb();
+        var (token, _, _) = await IntegrationHelpers.RegisterAndLoginAsync(
+            factory, "precedenceuser", "precedence@example.test");
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", token);
+        var roomResponse = await client.PostAsJsonAsync("/api/chat/rooms/", new { name = "Ticket precedence" });
+        roomResponse.EnsureSuccessStatusCode();
+        var room = await roomResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var slug = room.GetProperty("slug").GetString()!;
+
+        await Assert.ThrowsAnyAsync<Exception>(() => TestWebSocket.ConnectAsync(
+            factory.Server,
+            $"/ws/chat/{slug}/?ticket=invalid-ticket&token={Uri.EscapeDataString(token)}"));
     }
 }

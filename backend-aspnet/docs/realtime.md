@@ -12,8 +12,9 @@ Authenticate with one of:
    and are bound to kind (+ slug for chat, + optional `client_id`).
    A consumed/mismatched ticket does not fall through to token auth.
 2. **Legacy query token:** `?token=<access_token>` — only when
-   `WebSockets:AllowQueryToken=true` (default). Disable in production once
-   clients use tickets.
+   `WebSockets:AllowQueryToken=true` only for a temporary, controlled
+   compatibility migration; it is disabled by default and should be disabled
+   again after the client uses tickets.
 
 Both paths validate signature, issuer/audience, lifetime (30s skew), the `tv`
 (token-version) claim, and expiry. `Origin` header, when present and

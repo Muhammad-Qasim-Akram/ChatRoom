@@ -1313,7 +1313,8 @@ errors `{ "error": "<code>" }` (+`retry_after_seconds` on 429s with matching
 ### Phase 2 — realtime
 
 - WS tickets (`POST /api/ws/ticket`, 30s TTL, single-use, kind-bound);
-  `?token=` fallback gated by `WebSockets:AllowQueryToken` (default true).
+  `?token=` fallback is disabled by default and gated by
+  `WebSockets:AllowQueryToken=true` for controlled migration only.
 - Per-socket expiry watchdog: `auth_expiring` at T-60s, close `4401` at
   expiry, `1008 idle_timeout` >70s, chat membership recheck → `4403`;
   `ping`/`pong` + `reauth`; Origin allowlist via `Cors:Origins`.

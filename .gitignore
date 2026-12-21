@@ -1,6 +1,10 @@
 # actual env file, never commit this
 .env
 
+# Email debug artifacts can contain one-time account-action links.
+/debug_email.txt
+/debug_response.txt
+
 # python cache stuff
 __pycache__/
 *.py[cod]

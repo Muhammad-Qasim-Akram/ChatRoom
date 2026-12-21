@@ -97,6 +97,7 @@ For brand recognition in supported clients:
 | `PasswordReset` | `{resetLink}`, `{frontendBaseUrl}` |
 | `PasswordChanged` | `{frontendBaseUrl}` |
 | `SignupLink` | `{signupLink}`, `{frontendBaseUrl}`, `{ttlMinutes}` |
+
 | `ExistingAccountNotice` | `{frontendBaseUrl}` |
 
 ### Fragment-Based Links
@@ -226,3 +227,26 @@ Use a local SMTP catcher (MailHog, smtp4dev) or provider sandbox mode.
 - Move out of sandbox for production
 - Configure configuration sets for event publishing
 - Use dedicated configuration set for transactional emails
+
+## Signup link exposure response
+
+Signup completion links contain a 32-byte random token. The API stores only its
+SHA-256 hash, accepts it for 30 minutes by default, and marks it used when
+signup completes. Starting another signup request for the same normalized
+email marks earlier unused signup tokens as used. Email validation alone does
+not consume a token.
+
+If a pending signup link is exposed, identify its recipient through approved
+account-support records without copying the token into tickets or logs. Ask
+that recipient to start signup again; the new request invalidates the earlier
+unused link. If the recipient cannot be identified, do not guess or invalidate
+another person's request. The link expires automatically after its configured
+TTL. There is no targeted administrative invalidation endpoint documented for
+an unknown request.
+
+The development console email sender logs delivery metadata only. Email bodies
+and completion URLs must not be sent to application logs or tracked debug
+files. If a link was committed, deleting the working-tree artifact does not
+remove the historical copies; coordinate repository-history cleanup with all
+repository owners and hosting administrators. This repository does not rewrite
+history or contact remotes as part of ordinary remediation.
