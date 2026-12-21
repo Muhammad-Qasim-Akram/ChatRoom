@@ -1100,7 +1100,7 @@ public class RoomsService : IRoomsService
                             Username = peerMember.User.Username,
                             DisplayName = string.IsNullOrEmpty(peerMember.User.DisplayName) ? peerMember.User.Username : peerMember.User.DisplayName,
                             AvatarUrl = AvatarUrls.Of(peerMember.User),
-                            IsOnline = showOnline ? (peerMember.User.Profile?.IsOnline ?? false) : null,
+                            IsOnline = showOnline ? (string.Equals(peerMember.User.Username, "robot", StringComparison.OrdinalIgnoreCase) ? false : peerMember.User.Profile?.IsOnline ?? false) : null,
                         };
                         name = peer.Username;
                     }
@@ -1516,7 +1516,9 @@ room = new
             AvatarUrl = AvatarUrls.Of(m.User),
             Role = m.Role,
             JoinedAt = m.JoinedAt,
-            IsOnline = m.UserId == userId
+            IsOnline = string.Equals(m.User.Username, "robot", StringComparison.OrdinalIgnoreCase)
+                ? false
+                : m.UserId == userId
                 ? (m.User.Profile?.IsOnline ?? false)
                 : ((m.User.Settings?.ShowOnline ?? true) ? (bool?)(m.User.Profile?.IsOnline ?? false) : null),
         }).ToList();
@@ -1627,7 +1629,7 @@ room = new
             Username = member.User.Username,
             DisplayName = string.IsNullOrEmpty(member.User.DisplayName) ? member.User.Username : member.User.DisplayName,
             AvatarUrl = AvatarUrls.Of(member.User),
-            IsOnline = showOnline ? (member.User.Profile?.IsOnline ?? false) : null,
+            IsOnline = showOnline ? (string.Equals(member.User.Username, "robot", StringComparison.OrdinalIgnoreCase) ? false : member.User.Profile?.IsOnline ?? false) : null,
         };
     }
 
@@ -2650,8 +2652,12 @@ public class ProfileService : IProfileService
             DisplayName = string.IsNullOrEmpty(user.DisplayName) ? user.Username : user.DisplayName,
             Bio = p.Bio,
             AvatarUrl = avatarUrl,
-            IsOnline = showOnline ? p.IsOnline : false,  // Omit if show_online is false (but always show for self)
-            LastSeen = showOnline ? p.LastSeen : default, // Omit if show_online is false (but always show for self)
+            IsOnline = string.Equals(user.Username, "robot", StringComparison.OrdinalIgnoreCase)
+                ? false
+                : showOnline ? p.IsOnline : false,  // Omit if show_online is false (but always show for self)
+            LastSeen = string.Equals(user.Username, "robot", StringComparison.OrdinalIgnoreCase)
+                ? default
+                : showOnline ? p.LastSeen : default, // Omit if show_online is false (but always show for self)
         };
     }
 }

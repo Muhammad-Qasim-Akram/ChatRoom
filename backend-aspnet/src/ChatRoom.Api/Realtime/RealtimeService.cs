@@ -98,6 +98,15 @@ public class RealtimeService : IRealtimeService
     {
         var profile = await _db.UserProfiles.FirstOrDefaultAsync(p => p.UserId == user.Id, ct);
         if (profile is null) return;          // Django swallowed errors here too
+        if (string.Equals(user.Username, "robot", StringComparison.OrdinalIgnoreCase))
+        {
+            if (profile.IsOnline)
+            {
+                profile.IsOnline = false;
+                await _db.SaveChangesAsync(ct);
+            }
+            return;
+        }
         profile.IsOnline = online;
         profile.LastSeen = DateTime.UtcNow;   // auto_now
         await _db.SaveChangesAsync(ct);
@@ -736,6 +745,7 @@ public class RealtimeService : IRealtimeService
 
     public async Task BroadcastPresenceAsync(User subject, bool online, CancellationToken ct)
     {
+        if (string.Equals(subject.Username, "robot", StringComparison.OrdinalIgnoreCase)) return;
         if (online)
             CancelPendingOffline(subject.Id);
         await BroadcastPresenceCoreAsync(_db, _userConnections, subject.Id, subject.Username, online, ct);
@@ -857,8 +867,9 @@ public class RealtimeService : IRealtimeService
             if (blockedWithViewer.Contains(user.Id)) continue;
             if (user.Id != viewerId && !contactIds.Contains(user.Id)) continue;
             var visible = showOnlineById.TryGetValue(user.Id, out var so) ? so : true;
-            var online = visible && (_userConnections.IsConnected(user.Id)
-                || (onlineById.TryGetValue(user.Id, out var po) && po));
+            var online = !string.Equals(user.Username, "robot", StringComparison.OrdinalIgnoreCase)
+                && visible && (_userConnections.IsConnected(user.Id)
+                    || (onlineById.TryGetValue(user.Id, out var po) && po));
             result.Add(new Dtos.PresenceDto { Username = user.Username, IsOnline = online });
         }
         return result;

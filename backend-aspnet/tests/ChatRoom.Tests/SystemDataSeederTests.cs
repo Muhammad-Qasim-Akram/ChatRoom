@@ -36,6 +36,7 @@ public sealed class SystemDataSeederTests
         Assert.False(profile.IsOnline);
         Assert.Equal("ChatRoom assistant — I can chat, describe images, and speak voice notes.", profile.Bio);
         Assert.Equal(DateTime.MinValue, profile.LastSeen);
+        Assert.Equal(schemaBefore, await ReadSchemaObjectsAsync(db));
     }
 
     [Fact]

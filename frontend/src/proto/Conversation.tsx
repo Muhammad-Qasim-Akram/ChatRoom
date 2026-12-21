@@ -9,6 +9,7 @@ import { parseUtc } from '../utils/time';
 import { emojiOnlyGraphemes, splitEmojiRuns } from '../utils/emoji';
 import type { AttachmentDto, MessageDto } from '../types';
 import { Avatar } from './Avatar';
+import { ASSISTANT_LABEL, isAssistantUsername, onlineBadge } from './assistantIdentity';
 import { MarkdownBody, toPlainText } from './AiMessage';
 
 interface VMAttachment extends AttachmentDto {
@@ -2192,7 +2193,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       }
     }
 
-    const isRobot = !mine && m.sender_username === 'robot';
+    const isRobot = !mine && isAssistantUsername(m.sender_username);
     const botBubble = isRobot ? ' b md' : '';
     const tr = translations[m.id];
     const transText = tr?.lang ? tr.texts[tr.lang] : null;
@@ -2407,19 +2408,19 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           <div className="t">
             <span className="trow">
               <Avatar
-                name={m.sender_username}
+                name={isAssistantUsername(m.sender_username) ? 'Robot' : m.sender_username}
                 imageUrl={m.sender_avatar_url}
                 className="sm"
-                online={m.sender_username === 'robot'}
+                online={onlineBadge(m.sender_username, undefined)}
                 onClick={() => onProfileClick?.(m.sender_username)}
               />
               <button
                 type="button"
                 className="senderbtn"
-                aria-label={`View ${m.sender_username} profile`}
+                aria-label={`View ${isAssistantUsername(m.sender_username) ? 'Robot, AI assistant' : m.sender_username} profile`}
                 onClick={() => onProfileClick?.(m.sender_username)}
               >
-                {m.sender_username}
+                {isAssistantUsername(m.sender_username) ? `Robot · ${ASSISTANT_LABEL}` : m.sender_username}
               </button>
               {simpleText ? <span className="tt-inline">{bubbleTime}</span> : null}
             </span>

@@ -4,6 +4,7 @@ import { LiveKitRoom } from '@livekit/components-react';
 import { useAuth } from '../context/AuthContext';
 import { useUserRealtime } from '../context/UserRealtimeContext';
 import { useTheme } from '../theme/ThemeContext';
+import { ASSISTANT_LABEL, isAssistantUsername, onlineBadge, presenceLabel } from './assistantIdentity';
 import { parseApiError } from '../api/errors';
 import {
   acceptMessageRequest,
@@ -1198,9 +1199,9 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
     profileDetails?.display_name || profileTarget?.display || profileTarget?.username || '';
   const shownProfileAvatar = profileDetails?.avatar_url || profileTarget?.avatar_url || null;
   const shownProfileOnline = profileDetails
-    ? profileTarget?.username === 'robot' || profileDetails.is_online
+    ? !isAssistantUsername(profileTarget?.username) && profileDetails.is_online
     : profileTarget
-      ? profileTarget.username === 'robot' || presence[profileTarget.username]
+      ? !isAssistantUsername(profileTarget.username) && presence[profileTarget.username]
       : undefined;
   const profileContactData = profileTarget
     ? contacts.find((c) => c.username === profileTarget.username)
@@ -1226,6 +1227,7 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
         online: !!shownProfileOnline,
         lastSeen: profileDetails?.last_seen ?? '',
         bio: profileDetails?.bio,
+        assistant: isAssistantUsername(profileTarget.username),
       }
     : null;
   const profileMembership = profileMember
@@ -1561,7 +1563,7 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
                         }
                       }}
                     >
-                      <Avatar name={roomDisplayName(r)} imageUrl={r.peer.avatar_url} online={!!r.peer.is_online} />
+                      <Avatar name={roomDisplayName(r)} imageUrl={r.peer.avatar_url} online={onlineBadge(r.peer.username, !!r.peer.is_online)} />
                     </span>
                   ) : (
                     <Avatar name={roomDisplayName(r)} imageUrl={r.avatar_url ?? undefined} />
@@ -1619,10 +1621,10 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
                   if (collapsed) setCollapsed(false);
                 }}
               >
-                <Avatar name={c.display_name} imageUrl={c.avatar_url} online={c.is_online} onClick={() => openProfile(c.username, c.display_name, c.avatar_url)} />
+                <Avatar name={c.display_name} imageUrl={c.avatar_url} online={onlineBadge(c.username, c.is_online)} onClick={() => openProfile(c.username, c.display_name, c.avatar_url)} />
                 <span className="tx">
                   <b>{c.display_name}</b>
-                  <small>{c.is_online ? 'Online' : 'Away'}</small>
+                  <small>{presenceLabel(c.username, c.is_online)}</small>
                 </span>
                 {c.directSlug ? (
                   <button type="button" className="btn g" style={{ padding: '8px 14px' }} onClick={() => openRoomBySlug(c.directSlug as string)}>
@@ -1687,7 +1689,7 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
             <Avatar
               name={selectedName}
               imageUrl={isDirect ? headerPeer?.avatar_url : roomDetail?.avatar_url ?? undefined}
-              online={isDirect && headerPeer ? !!headerPeer.is_online : undefined}
+              online={isDirect && headerPeer ? onlineBadge(headerPeer.username, !!headerPeer.is_online) : undefined}
               onClick={
                 isDirect && headerPeer
                   ? () => openProfile(headerPeer.username, headerPeer.display_name, headerPeer.avatar_url)
@@ -1701,7 +1703,7 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
             <h2 id="rn">{selectedSlug ? selectedName : 'ChatRoom'}</h2>
             {selectedSlug ? (
               <span className="htype">
-                {isDirect ? 'Direct message' : selectedRoom?.type === 'private' || roomDetail?.type === 'private' ? 'Private room' : 'Public room'}
+                {isDirect && isAssistantUsername(headerPeer?.username) ? ASSISTANT_LABEL : isDirect ? 'Direct message' : selectedRoom?.type === 'private' || roomDetail?.type === 'private' ? 'Private room' : 'Public room'}
               </span>
             ) : null}
           </div>
@@ -1840,8 +1842,9 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
                   return score(a) - score(b);
                 })
                 .map((m) => {
-                  const online =
-                    m.is_online !== null && m.is_online !== undefined
+                  const online = isAssistantUsername(m.username)
+                    ? undefined
+                    : m.is_online !== null && m.is_online !== undefined
                       ? !!m.is_online
                       : presence[m.username];
                   return (
@@ -1852,7 +1855,9 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
                         <small>
                           {m.username === meUsername
                             ? 'You'
-                            : m.role === 'owner'
+                            : isAssistantUsername(m.username)
+                              ? ASSISTANT_LABEL
+                              : m.role === 'owner'
                               ? 'Room creator'
                               : online === undefined
                                 ? m.username

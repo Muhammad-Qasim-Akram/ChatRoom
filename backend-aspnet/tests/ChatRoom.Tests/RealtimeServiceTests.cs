@@ -109,6 +109,29 @@ public class RealtimeServiceTests
     }
 
     [Fact]
+    public async Task RobotRemainsOfflineInRealtimePresenceWithoutChangingLastSeen()
+    {
+        var (svc, db, viewer, robot, room) = await SeedAsync();
+        robot.Username = "robot";
+        robot.NormalizedUsername = "ROBOT";
+        room.RoomType = RoomTypes.Direct;
+        var profile = await db.UserProfiles.SingleAsync(p => p.UserId == robot.Id);
+        profile.IsOnline = true;
+        profile.LastSeen = DateTime.UtcNow.AddDays(-2);
+        var lastSeen = profile.LastSeen;
+        await db.SaveChangesAsync();
+
+        await svc.SetOnlineAsync(robot, true, CancellationToken.None);
+        await svc.BroadcastPresenceAsync(robot, true, CancellationToken.None);
+        var presence = await svc.GetPresenceAsync(viewer.Id, new[] { "robot" }, CancellationToken.None);
+
+        Assert.False(profile.IsOnline);
+        Assert.Equal(lastSeen, profile.LastSeen);
+        Assert.Single(presence);
+        Assert.False(presence[0].IsOnline);
+    }
+
+    [Fact]
     public async Task SaveMessage_AdvancesLastMessagePointer_AndSenderReadPointer()
     {
         var (svc, db, a, b, room) = await SeedAsync();

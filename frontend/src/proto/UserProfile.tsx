@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import "./user-profile.css";
 import { Avatar } from "./Avatar";
+import { ASSISTANT_LABEL } from "./assistantIdentity";
 
 interface ProfileUser {
   name: string;
@@ -9,6 +10,7 @@ interface ProfileUser {
   online: boolean;
   lastSeen?: string;
   bio?: string;
+  assistant?: boolean;
 }
 
 interface ProfileMembership {
@@ -107,6 +109,7 @@ export default function UserProfile({
             <div className="up-id">
               <h2 className="up-name">{user.name}</h2>
               <div className="up-handle">@{user.username}</div>
+              {user.assistant ? <div className="up-handle">{ASSISTANT_LABEL}</div> : null}
               {user.bio ? <p className="up-bio">{user.bio}</p> : null}
             </div>
           </div>
