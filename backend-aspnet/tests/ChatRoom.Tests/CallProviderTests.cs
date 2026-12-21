@@ -1,5 +1,6 @@
 using System.Text.Json;
 using ChatRoom.Api.Services;
+using Livekit.Server.Sdk.Dotnet;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 
@@ -51,6 +52,30 @@ public sealed class CallProviderTests
         }));
 
         Assert.Throws<CallWebhookVerificationException>(() =>
-            provider.VerifyWebhook("{\"event\":\"participant_joined\"}", "not-a-valid-signature"));
+            provider.VerifyWebhook(System.Text.Encoding.UTF8.GetBytes("{\"event\":\"participant_joined\"}"), "not-a-valid-signature"));
+    }
+
+    [Fact]
+    public void WebhookProviderAcceptsValidSignatureForRawBody()
+    {
+        const string body = "{\"event\":\"participant_joined\"}";
+        const string apiKey = "test-api-key";
+        const string apiSecret = "test-api-secret-0123456789-abcdefgh";
+        var bytes = System.Text.Encoding.UTF8.GetBytes(body);
+        var hash = Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(bytes));
+        var authorization = new AccessToken(apiKey, apiSecret)
+            .WithSha256(hash)
+            .WithTtl(TimeSpan.FromMinutes(1))
+            .ToJwt();
+        var provider = new LiveKitCallProvider(Options.Create(new LiveKitOptions
+        {
+            Url = "wss://livekit.example.test",
+            ApiKey = apiKey,
+            ApiSecret = apiSecret,
+        }));
+
+        var parsed = provider.VerifyWebhook(bytes, authorization);
+
+        Assert.Equal("participant_joined", parsed.Event);
     }
 }

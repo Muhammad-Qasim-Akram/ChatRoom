@@ -45,7 +45,7 @@ public sealed class FakeCallProvider : ICallProvider
         return Task.CompletedTask;
     }
 
-    public CallWebhookEvent VerifyWebhook(string body, string authorization)
+    public CallWebhookEvent VerifyWebhook(byte[] body, string authorization)
     {
         if (authorization != "test-webhook-signature")
             throw new CallWebhookVerificationException(new UnauthorizedAccessException());

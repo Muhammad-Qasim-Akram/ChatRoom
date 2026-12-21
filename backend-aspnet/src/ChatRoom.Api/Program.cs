@@ -303,9 +303,7 @@ builder.Services.AddRateLimiter(options =>
 // Forwarded headers for correct client IP behind reverse proxy
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
-    options.ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor | Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto;
-    options.KnownIPNetworks.Clear();
-    options.KnownProxies.Clear();
+    ForwardedHeadersConfiguration.Configure(options, builder.Configuration);
 });
 
 // Authentication: JWT bearer (replaces SimpleJWT). [Authorize] then protects endpoints.

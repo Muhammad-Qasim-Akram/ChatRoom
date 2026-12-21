@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Net.WebSockets;
 using System.Text;
@@ -370,11 +371,94 @@ public sealed class CallsTests : IAsyncLifetime
     [Fact]
     public async Task WebhookRejectsInvalidSignature()
     {
-        var response = await _factory.CreateClient().PostAsJsonAsync(
-            "/api/calls/webhook",
-            new { event_name = "participant_joined" });
+        using var request = WebhookRequest("{\"event\":\"participant_joined\"}", signed: true);
+        request.Headers.Remove("Authorization");
+        request.Headers.TryAddWithoutValidation("Authorization", "invalid-signature");
+
+        using var response = await _factory.CreateClient().SendAsync(request);
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task WebhookAcceptsValidRequestAtBodyLimit()
+    {
+        var body = "{\"event\":\"participant_joined\",\"room_name\":\"not-a-call-id\"}";
+        body = body.PadRight(256 * 1024, ' ');
+        using var request = WebhookRequest(body, signed: true);
+
+        using var response = await _factory.CreateClient().SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task WebhookRejectsBodyOverLimit()
+    {
+        var body = "{\"event\":\"participant_joined\"}".PadRight(256 * 1024 + 1, ' ');
+        using var request = WebhookRequest(body, signed: true);
+
+        using var response = await _factory.CreateClient().SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task WebhookRejectsChunkedBodyOverLimit()
+    {
+        var body = Encoding.UTF8.GetBytes("{\"event\":\"participant_joined\"}".PadRight(256 * 1024 + 1, ' '));
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/calls/webhook")
+        {
+            Content = new UnknownLengthContent(body),
+        };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/webhook+json");
+        request.Headers.TryAddWithoutValidation("Authorization", "test-webhook-signature");
+
+        using var response = await _factory.CreateClient().SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task WebhookRejectsMissingSignature()
+    {
+        using var request = WebhookRequest("{\"event\":\"participant_joined\"}", signed: false);
+
+        using var response = await _factory.CreateClient().SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task WebhookRejectsMalformedJson()
+    {
+        using var request = WebhookRequest("{invalid-json", signed: true);
+
+        using var response = await _factory.CreateClient().SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    private static HttpRequestMessage WebhookRequest(string body, bool signed)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, "/api/calls/webhook")
+        {
+            Content = new StringContent(body, Encoding.UTF8, "application/webhook+json"),
+        };
+        if (signed) request.Headers.TryAddWithoutValidation("Authorization", "test-webhook-signature");
+        return request;
+    }
+
+    private sealed class UnknownLengthContent(byte[] bytes) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            stream.WriteAsync(bytes, 0, bytes.Length);
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
     }
 
     [Fact]

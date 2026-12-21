@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using ChatRoom.Api.Dtos;
 using ChatRoom.Api.Services;
 using Microsoft.AspNetCore.Authorization;
@@ -96,6 +97,7 @@ public sealed class EndCallRequest
 [Route("api/calls/webhook")]
 public sealed class CallWebhookController : ControllerBase
 {
+    private const int MaxRequestBodyBytes = 256 * 1024;
     private readonly ICallProvider _provider;
     private readonly ICallsService _calls;
     private readonly ILogger<CallWebhookController> _logger;
@@ -114,12 +116,37 @@ public sealed class CallWebhookController : ControllerBase
     [Consumes("application/webhook+json", "application/json")]
     public async Task<IActionResult> Receive(CancellationToken ct)
     {
-        using var reader = new StreamReader(Request.Body);
-        var body = await reader.ReadToEndAsync(ct);
+        if (Request.ContentLength > MaxRequestBodyBytes)
+            return StatusCode(StatusCodes.Status413PayloadTooLarge);
+
+        using var bodyBuffer = new MemoryStream(Math.Min((int)(Request.ContentLength ?? 0), MaxRequestBodyBytes));
+        var buffer = new byte[8192];
+        while (true)
+        {
+            var read = await Request.Body.ReadAsync(buffer.AsMemory(), ct);
+            if (read == 0) break;
+            if (bodyBuffer.Length + read > MaxRequestBodyBytes)
+                return StatusCode(StatusCodes.Status413PayloadTooLarge);
+            await bodyBuffer.WriteAsync(buffer.AsMemory(0, read), ct);
+        }
+
+        var body = bodyBuffer.ToArray();
+        try
+        {
+            using var _ = JsonDocument.Parse(body);
+        }
+        catch (JsonException)
+        {
+            return BadRequest(new { error = "invalid_json" });
+        }
+
+        var authorization = Request.Headers.Authorization.ToString();
+        if (string.IsNullOrWhiteSpace(authorization)) return Unauthorized();
+
         CallWebhookEvent webhookEvent;
         try
         {
-            webhookEvent = _provider.VerifyWebhook(body, Request.Headers.Authorization.ToString());
+            webhookEvent = _provider.VerifyWebhook(body, authorization);
         }
         catch (CallWebhookVerificationException exception)
         {

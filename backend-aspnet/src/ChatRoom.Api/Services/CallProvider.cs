@@ -28,7 +28,7 @@ public interface ICallProvider
     Task MuteAudioTracksAsync(string roomName, string identity, CancellationToken ct);
     Task RemoveParticipantAsync(string roomName, string identity, CancellationToken ct);
     Task EndRoomAsync(string roomName, CancellationToken ct);
-    CallWebhookEvent VerifyWebhook(string body, string authorization);
+    CallWebhookEvent VerifyWebhook(byte[] body, string authorization);
 }
 
 public sealed class LiveKitCallProvider : ICallProvider
@@ -132,7 +132,7 @@ public sealed class LiveKitCallProvider : ICallProvider
         }
     }
 
-    public CallWebhookEvent VerifyWebhook(string body, string authorization)
+    public CallWebhookEvent VerifyWebhook(byte[] body, string authorization)
     {
         EnsureConfigured();
         WebhookEvent parsed;
