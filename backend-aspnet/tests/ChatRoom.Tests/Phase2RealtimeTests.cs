@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using ChatRoom.Api.Data.Entities;
+using ChatRoom.Api.Files;
 using ChatRoom.Api.Realtime;
 using ChatRoom.Api.Services;
 using ChatRoom.Api.Storage;
@@ -388,7 +389,8 @@ public class Phase2UnitTests
         await db.SaveChangesAsync();
 
         var svc = new RealtimeService(db, new RoomAccessService(db), new WebSocketRoomConnectionManager(),
-            new WebSocketUserConnectionManager(), Options.Create(new StorageOptions()));
+            new WebSocketUserConnectionManager(), Options.Create(new StorageOptions()), new FakeFileStorage(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<RealtimeService>.Instance, new FakeRobotService());
         var f1 = await svc.SaveMessageAsync(a, room, "one", Array.Empty<IncomingAttachment>(), CancellationToken.None, "dup-1");
         var f2 = await svc.SaveMessageAsync(a, room, "two", Array.Empty<IncomingAttachment>(), CancellationToken.None, "dup-1");
         Assert.Contains("\"deduped\":true", f2);

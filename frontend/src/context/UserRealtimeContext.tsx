@@ -2,7 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 import { useAuth } from './AuthContext';
 import { tokenStore } from '../auth/tokenStore';
 import { refreshAccessToken } from '../auth/session';
-import { requestWsTicket } from '../api/wsTicket';
+import { isWsTicketAuthenticationFailure, requestWsTicket } from '../api/wsTicket';
 import { assertNever } from '../types';
 import type { CallStatus, CallType, UserServerFrame } from '../types';
 
@@ -176,13 +176,13 @@ function appendFrame(current: UserServerFrame[], frame: UserServerFrame): UserSe
 }
 
 export function UserRealtimeProvider({ children }: { children: React.ReactNode }) {
-  const { accessToken, user, loading } = useAuth();
+  const { user, loading } = useAuth();
   const [connected, setConnected] = useState(false);
   const [frames, setFrames] = useState<UserServerFrame[]>([]);
   const [clientId] = useState(() => window.crypto.randomUUID());
 
   useEffect(() => {
-    if (loading || !user || !accessToken) {
+    if (loading || !user || !tokenStore.getAccess()) {
       setConnected(false);
       setFrames([]);
       return;
@@ -194,24 +194,34 @@ export function UserRealtimeProvider({ children }: { children: React.ReactNode }
     let pingTimer: number | undefined;
     let connecting = false;
     let reauthPending = false;
+    let reconnectAttempts = 0;
+    let authBlocked = false;
+    let generation = 0;
 
     const scheduleReconnect = () => {
-      if (disposed) return;
+      if (disposed || authBlocked) return;
       window.clearTimeout(reconnectTimer);
-      reconnectTimer = window.setTimeout(() => void connect(), 1500);
+      const delay = Math.min(30000, 1000 * 2 ** Math.min(reconnectAttempts, 5));
+      reconnectAttempts += 1;
+      const jittered = Math.round(delay * (0.8 + Math.random() * 0.4));
+      reconnectTimer = window.setTimeout(() => void connect(), jittered);
     };
 
     const reauthenticate = async (current: WebSocket) => {
       if (reauthPending) return;
       reauthPending = true;
+      const attempt = ++generation;
       try {
         await refreshAccessToken(tokenStore.getAccess());
         const ticket = await requestWsTicket('user', { clientId });
-        if (!disposed && current === socket && current.readyState === WebSocket.OPEN) {
+        if (!disposed && attempt === generation && current === socket && current.readyState === WebSocket.OPEN) {
           current.send(JSON.stringify({ type: 'reauth', ticket }));
         }
-      } catch {
-        current.close();
+      } catch (error: unknown) {
+        if (attempt === generation && current === socket) {
+          authBlocked = isWsTicketAuthenticationFailure(error) || !tokenStore.getAccess();
+          current.close();
+        }
       }
     };
 
@@ -230,6 +240,7 @@ export function UserRealtimeProvider({ children }: { children: React.ReactNode }
 
         current.onopen = () => {
           if (!disposed) {
+            reconnectAttempts = 0;
             setConnected(true);
             window.clearInterval(pingTimer);
             pingTimer = window.setInterval(() => {
@@ -251,10 +262,13 @@ export function UserRealtimeProvider({ children }: { children: React.ReactNode }
               return;
             }
             if (isRecord(value) && value.type === 'reauth_ok') {
+              generation += 1;
               reauthPending = false;
               return;
             }
             if (isRecord(value) && value.type === 'reauth_failed') {
+              authBlocked = true;
+              generation += 1;
               current.close();
               return;
             }
@@ -268,6 +282,7 @@ export function UserRealtimeProvider({ children }: { children: React.ReactNode }
           window.clearInterval(pingTimer);
           if (socket === current) socket = null;
           reauthPending = false;
+          generation += 1;
           if (!disposed) {
             setConnected(false);
             scheduleReconnect();
@@ -276,8 +291,12 @@ export function UserRealtimeProvider({ children }: { children: React.ReactNode }
         current.onerror = () => {
           if (!disposed) setConnected(false);
         };
-      } catch {
+      } catch (error: unknown) {
         connecting = false;
+        if (isWsTicketAuthenticationFailure(error)) {
+          authBlocked = true;
+          return;
+        }
         scheduleReconnect();
       }
     };
@@ -294,9 +313,10 @@ export function UserRealtimeProvider({ children }: { children: React.ReactNode }
         // ignore
       }
       socket = null;
+      generation += 1;
       setConnected(false);
     };
-  }, [accessToken, clientId, loading, user]);
+  }, [clientId, loading, user?.id]);
 
   return (
     <UserRealtimeContext.Provider value={{ connected, clientId, frames }}>

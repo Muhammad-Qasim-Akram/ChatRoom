@@ -159,7 +159,7 @@ public class PostgresConcurrencyTests : IAsyncLifetime
         return (file.Id, msg.Id);
     }
 
-    private MessagesService NewMessages(AppDbContext db) => new(db, new RoomAccessService(db), _manager);
+    private MessagesService NewMessages(AppDbContext db) => new(db, new RoomAccessService(db), _manager, new FakeRobotService(), _storage);
     private FilesService NewFiles(AppDbContext db) => new(db, new RoomAccessService(db), _storage, _opts, _jwt);
 
     // Delete a message and a dedup /init on the same hash run at the same time.
@@ -181,7 +181,7 @@ public class PostgresConcurrencyTests : IAsyncLifetime
             var del = Task.Run(async () =>
             {
                 await using var db = NewContext();
-                return await NewMessages(db).DeleteAsync(_userId, messageId, CancellationToken.None);
+                return await NewMessages(db).DeleteAsync(_userId, messageId, ct: CancellationToken.None);
             });
             var init = Task.Run(async () =>
             {
@@ -220,7 +220,7 @@ public class PostgresConcurrencyTests : IAsyncLifetime
         var tasks = Enumerable.Range(0, 10).Select(_ => Task.Run(async () =>
         {
             await using var db = NewContext();
-            return await NewMessages(db).DeleteAsync(_userId, messageId, CancellationToken.None);
+            return await NewMessages(db).DeleteAsync(_userId, messageId, ct: CancellationToken.None);
         })).ToArray();
         await Task.WhenAll(tasks);
 

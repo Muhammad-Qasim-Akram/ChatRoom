@@ -1,9 +1,11 @@
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
+using ChatRoom.Api.Files;
 using ChatRoom.Api.Realtime;
 using ChatRoom.Api.Services;
 using ChatRoom.Api.Storage;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Xunit;
 
@@ -54,7 +56,10 @@ public class RealtimeServiceTests
                 new RoomAccessService(db),
                 new WebSocketRoomConnectionManager(),
                 new WebSocketUserConnectionManager(),
-                Options.Create(new StorageOptions())),
+                Options.Create(new StorageOptions()),
+                new FakeFileStorage(),
+                NullLogger<RealtimeService>.Instance,
+                new FakeRobotService()),
             db, a, b, room);
     }
 

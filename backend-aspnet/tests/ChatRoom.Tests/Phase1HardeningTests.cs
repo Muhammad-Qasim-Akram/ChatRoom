@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
+using ChatRoom.Api.Files;
 using ChatRoom.Api.Realtime;
 using ChatRoom.Api.Services;
 using ChatRoom.Api.Storage;
@@ -333,6 +334,9 @@ public class Phase1UnitTests
     private static RealtimeService Realtime(AppDbContext db, MessagesOptions? messages = null) =>
         new(db, new RoomAccessService(db), new WebSocketRoomConnectionManager(), new WebSocketUserConnectionManager(),
             Options.Create(new StorageOptions()),
+            new FakeFileStorage(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<RealtimeService>.Instance,
+            new FakeRobotService(),
             messages is null ? null : Options.Create(messages));
 
     [Fact]
@@ -351,7 +355,7 @@ public class Phase1UnitTests
 
         var rooms = new CapturingManager();
         var svc = new RoomsService(db, new RoomAccessService(db), new WebSocketUserConnectionManager(),
-            new PrivacyPolicy(db), rooms, Options.Create(new RoomsOptions()));
+            new PrivacyPolicy(db), rooms, Options.Create(new RoomsOptions()), new ThumbnailService(new FakeFileStorage()));
         var res = await svc.MarkReadAsync(a.Id, "general", msg.Id, CancellationToken.None);
         Assert.NotNull(res);
 

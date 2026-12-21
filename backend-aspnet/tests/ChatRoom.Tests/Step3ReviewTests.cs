@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
+using ChatRoom.Api.Files;
 using ChatRoom.Api.Realtime;
 using ChatRoom.Api.Services;
 using Microsoft.Data.Sqlite;
@@ -58,7 +59,7 @@ public class MarkReadReceiptsTests
         await db.SaveChangesAsync();
 
         var rooms = new CapturingRoomConnectionManager();
-        var svc = new RoomsService(db, new RoomAccessService(db), new WebSocketUserConnectionManager(), new PrivacyPolicy(db), rooms, Options.Create(new RoomsOptions()));
+        var svc = new RoomsService(db, new RoomAccessService(db), new WebSocketUserConnectionManager(), new PrivacyPolicy(db), rooms, Options.Create(new RoomsOptions()), new ThumbnailService(new FakeFileStorage()));
         return (svc, rooms, alice.Id, msg.Id);
     }
 
@@ -156,7 +157,7 @@ public class PreviewQueryCountTests
             }
         }
 
-        var svc = new RoomsService(db, new RoomAccessService(db), new WebSocketUserConnectionManager(), new PrivacyPolicy(db), new WebSocketRoomConnectionManager(), Options.Create(new RoomsOptions()));
+        var svc = new RoomsService(db, new RoomAccessService(db), new WebSocketUserConnectionManager(), new PrivacyPolicy(db), new WebSocketRoomConnectionManager(), Options.Create(new RoomsOptions()), new ThumbnailService(new FakeFileStorage()));
 
         await SeedRoomsAsync(5);
         counter.Count = 0;
