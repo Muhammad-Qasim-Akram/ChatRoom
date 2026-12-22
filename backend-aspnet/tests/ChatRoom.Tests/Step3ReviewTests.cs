@@ -128,6 +128,8 @@ public class PreviewQueryCountTests
         var other = new User { Username = "other", NormalizedUsername = "other", Email = "other@test.com", NormalizedEmail = "other@test.com", Password = "x", DateJoined = DateTime.UtcNow, IsActive = true };
         db.Users.AddRange(alice, other);
         await db.SaveChangesAsync();
+        db.UserSettings.Add(new UserSettings { UserId = alice.Id, RobotEnabled = false });
+        await db.SaveChangesAsync();
 
         var seq = 0;
         async Task SeedRoomsAsync(int n)
@@ -185,7 +187,7 @@ public class Step3ReviewIntegrationTests : IAsyncLifetime
 {
     private readonly CustomWebApplicationFactory _factory = new();
 
-    public Task InitializeAsync() { _factory.EnsureDb(); return Task.CompletedTask; }
+    public Task InitializeAsync() { _factory.EnsureDb(); _factory.CleanDatabase(); return Task.CompletedTask; }
     public Task DisposeAsync() { _factory.Dispose(); return Task.CompletedTask; }
 
     private HttpClient Authed(string token)

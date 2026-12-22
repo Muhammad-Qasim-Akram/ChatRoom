@@ -32,12 +32,32 @@ public static class TestWebSocket
         => socket.SendAsync(System.Text.Encoding.UTF8.GetBytes(json), WebSocketMessageType.Text, true, ct);
 
     // Receive one text frame and deserialize it.
+    // Skips non-text frames (close, binary) and empty frames to avoid JSON parse errors
+    // on fragmented or multi-frame WebSocket sequences.
+    // Throws if the socket closes before a text frame arrives.
     public static async Task<System.Text.Json.JsonElement> ReceiveAsync(WebSocket socket, CancellationToken ct = default)
     {
         var buf = new byte[8192];
-        var res = await socket.ReceiveAsync(buf, ct);
-        return System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(
-            System.Text.Encoding.UTF8.GetString(buf, 0, res.Count));
+        for (var i = 0; i < 10; i++)
+        {
+            try
+            {
+                var res = await socket.ReceiveAsync(buf, ct);
+                if (res.MessageType != WebSocketMessageType.Text || res.Count == 0)
+                    continue;
+                return System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(
+                    System.Text.Encoding.UTF8.GetString(buf, 0, res.Count));
+            }
+            catch (InvalidOperationException) when (socket.CloseStatus is not null)
+            {
+                throw new InvalidOperationException("socket closed before frame");
+            }
+            catch (WebSocketException) when (socket.CloseStatus is not null)
+            {
+                throw new InvalidOperationException("socket closed before frame");
+            }
+        }
+        throw new InvalidOperationException("no text frame received");
     }
 
     // Receive frames until one matches the given type (skips user_join etc.).

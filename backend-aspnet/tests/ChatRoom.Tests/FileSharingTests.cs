@@ -21,7 +21,7 @@ public class FileSharingTests : IAsyncLifetime
 {
     private readonly CustomWebApplicationFactory _factory = new();
 
-    public Task InitializeAsync() { _factory.EnsureDb(); return Task.CompletedTask; }
+    public Task InitializeAsync() { _factory.EnsureDb(); _factory.CleanDatabase(); return Task.CompletedTask; }
     public Task DisposeAsync() { _factory.Dispose(); return Task.CompletedTask; }
 
     static readonly byte[] PngBytes = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0 };
@@ -368,9 +368,9 @@ public class FileSharingTests : IAsyncLifetime
         var forbidden = await bob.DeleteAsync($"/api/chat/messages/{messageId}");
         Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
 
-        // Sender deletes; ref_count drops to 0.
+        // Sender deletes (hard delete); ref_count drops to 0.
         var deleteStartedAt = DateTime.UtcNow;
-        var del = await alice.DeleteAsync($"/api/chat/messages/{messageId}");
+        var del = await alice.DeleteAsync($"/api/chat/messages/{messageId}?forEveryone=true");
         Assert.Equal(HttpStatusCode.OK, del.StatusCode);
         using (var db = _factory.CreateContext())
         {
@@ -446,7 +446,7 @@ public class FileSharingTests : IAsyncLifetime
         Assert.Equal(attachmentId, removed.GetProperty("attachment_id").GetInt64());
 
         // 3) message_deleted frame after the sender deletes the message.
-        var del = await alice.DeleteAsync($"/api/chat/messages/{messageId}");
+        var del = await alice.DeleteAsync($"/api/chat/messages/{messageId}?forEveryone=true");
         Assert.Equal(HttpStatusCode.OK, del.StatusCode);
         var deleted = await TestWebSocket.ReceiveTypeAsync(socket, "message_deleted");
         Assert.Equal(messageId, deleted.GetProperty("message_id").GetInt64());

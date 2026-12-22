@@ -338,15 +338,16 @@ public class SignupTests : IAsyncLifetime
     [Fact]
     public async Task LegacyEndpoints_Return410_WhenDisabled()
     {
-        // Create a factory with LegacyRegistrationEnabled = false
-        var factory = new CustomWebApplicationFactory();
-        // Override the env var
+        // Set the env var before creating the factory so the app reads it at startup.
         Environment.SetEnvironmentVariable("Auth__LegacyRegistrationEnabled", "false");
-        factory.EnsureDb();
-        var client = factory.CreateClient();
-        
+        CustomWebApplicationFactory? factory = null;
         try
         {
+            // Create a factory with LegacyRegistrationEnabled = false
+            factory = new CustomWebApplicationFactory();
+            factory.EnsureDb();
+            var client = factory.CreateClient();
+            
             // Test register
             var reg = await client.PostAsJsonAsync("/api/auth/register/", new
             {
@@ -373,7 +374,7 @@ public class SignupTests : IAsyncLifetime
         finally
         {
             Environment.SetEnvironmentVariable("Auth__LegacyRegistrationEnabled", "true");
-            factory.Dispose();
+            factory?.Dispose();
         }
     }
 

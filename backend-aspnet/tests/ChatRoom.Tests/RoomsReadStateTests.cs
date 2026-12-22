@@ -12,7 +12,7 @@ public class RoomsReadStateTests : IAsyncLifetime
 {
     private readonly CustomWebApplicationFactory _factory = new();
 
-    public Task InitializeAsync() { _factory.EnsureDb(); return Task.CompletedTask; }
+    public Task InitializeAsync() { _factory.EnsureDb(); _factory.CleanDatabase(); return Task.CompletedTask; }
     public Task DisposeAsync() { _factory.Dispose(); return Task.CompletedTask; }
 
     private async Task<HttpClient> ClientForAsync(string username)
@@ -290,14 +290,14 @@ public class RoomsReadStateTests : IAsyncLifetime
         var msg1 = await SeedMessageAsync(roomId, aliceId, "first note", ts);
         var msg2 = await SeedMessageAsync(roomId, aliceId, "second note", ts.AddMinutes(1));
 
-        var del2 = await alice.DeleteAsync($"/api/chat/messages/{msg2}");
+        var del2 = await alice.DeleteAsync($"/api/chat/messages/{msg2}?forEveryone=true");
         Assert.Equal(HttpStatusCode.OK, del2.StatusCode);
 
         var preview = await (await alice.GetAsync("/api/chat/rooms/preview/"))
             .Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(msg1, preview.GetProperty("items")[0].GetProperty("last_message").GetProperty("id").GetInt64());
 
-        await alice.DeleteAsync($"/api/chat/messages/{msg1}");
+        await alice.DeleteAsync($"/api/chat/messages/{msg1}?forEveryone=true");
         var preview2 = await (await alice.GetAsync("/api/chat/rooms/preview/"))
             .Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(JsonValueKind.Null, preview2.GetProperty("items")[0].GetProperty("last_message").ValueKind);

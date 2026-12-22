@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace ChatRoom.Tests;
@@ -72,7 +73,7 @@ public sealed class ForwardedHeadersTests
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
         var options = new ForwardedHeadersOptions();
         ForwardedHeadersConfiguration.Configure(options, configuration);
-        var app = new ApplicationBuilder(new ServiceCollection().BuildServiceProvider());
+        var app = new ApplicationBuilder(new ServiceCollection().AddLogging().BuildServiceProvider());
         (IPAddress? RemoteIp, string Scheme) result = default;
         app.UseForwardedHeaders(options);
         app.Run(context =>

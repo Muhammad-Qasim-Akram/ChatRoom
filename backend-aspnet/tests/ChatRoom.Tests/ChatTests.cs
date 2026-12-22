@@ -10,7 +10,7 @@ public class ChatTests : IAsyncLifetime
 {
     private readonly CustomWebApplicationFactory _factory = new();
 
-    public Task InitializeAsync() { _factory.EnsureDb(); return Task.CompletedTask; }
+    public Task InitializeAsync() { _factory.EnsureDb(); _factory.CleanDatabase(); return Task.CompletedTask; }
     public Task DisposeAsync() { _factory.Dispose(); return Task.CompletedTask; }
 
     private async Task<HttpClient> AuthedClientAsync(string username)
@@ -369,13 +369,13 @@ public class ChatTests : IAsyncLifetime
         var add1 = await aliceClient.PostAsJsonAsync($"/api/chat/rooms/{slug}/members/", new { members = new[] { "bob" } });
         Assert.Equal(HttpStatusCode.OK, add1.StatusCode);
         var room1 = await add1.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(1, room1.GetProperty("members_count").GetInt32()); // only alice
+        Assert.Equal(1, room1.GetProperty("room").GetProperty("members_count").GetInt32()); // only alice
 
         // alice tries to add charlie (add_to_groups=contacts, but not contacts yet) - should silently skip
         var add2 = await aliceClient.PostAsJsonAsync($"/api/chat/rooms/{slug}/members/", new { members = new[] { "charlie" } });
         Assert.Equal(HttpStatusCode.OK, add2.StatusCode);
         var room2 = await add2.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(1, room2.GetProperty("members_count").GetInt32()); // only alice
+        Assert.Equal(1, room2.GetProperty("room").GetProperty("members_count").GetInt32()); // only alice
 
         // Now make alice and charlie contacts by creating a direct room
         await aliceClient.PostAsJsonAsync("/api/chat/rooms/", new { members = new[] { "charlie" } });
@@ -384,7 +384,7 @@ public class ChatTests : IAsyncLifetime
         var add3 = await aliceClient.PostAsJsonAsync($"/api/chat/rooms/{slug}/members/", new { members = new[] { "charlie" } });
         Assert.Equal(HttpStatusCode.OK, add3.StatusCode);
         var room3 = await add3.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(2, room3.GetProperty("members_count").GetInt32()); // alice + charlie
+        Assert.Equal(2, room3.GetProperty("room").GetProperty("members_count").GetInt32()); // alice + charlie
     }
 
     [Fact]

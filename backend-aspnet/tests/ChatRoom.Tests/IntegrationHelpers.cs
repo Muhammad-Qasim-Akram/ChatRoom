@@ -34,6 +34,7 @@ public static class IntegrationHelpers
             {
                 add_to_groups = "everyone",
                 require_message_approval = false,
+                robot_enabled = false,
             });
         }
 
