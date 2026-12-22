@@ -473,8 +473,29 @@ if (!app.Environment.IsEnvironment("Testing"))
 // MIDDLEWARE list; order here is the order requests flow through).
 // ---------------------------------------------------------------------------
 
-// Forwarded headers (must be before authentication/rate limiting)
-app.UseForwardedHeaders();
+// Forwarded headers (must be before authentication/rate limiting).
+// Only process X-Forwarded-For/X-Forwarded-Proto when trusted proxies or
+// networks are explicitly configured. With no trusted proxies, client-supplied
+// forwarded headers are ignored (fail-closed) to prevent IP spoofing.
+var forwardedSection = app.Configuration.GetSection("ForwardedHeaders");
+var hasTrustedProxies = forwardedSection.GetSection("KnownProxies").GetChildren().Any()
+    || !string.IsNullOrWhiteSpace(forwardedSection["KnownProxies"]);
+var hasTrustedNetworks = forwardedSection.GetSection("KnownNetworks").GetChildren().Any()
+    || !string.IsNullOrWhiteSpace(forwardedSection["KnownNetworks"]);
+
+if (hasTrustedProxies || hasTrustedNetworks)
+{
+    app.UseForwardedHeaders();
+}
+else if (app.Environment.IsProduction())
+{
+    app.Logger.LogWarning(
+        "No trusted proxies or networks configured (ForwardedHeaders:KnownProxies / " +
+        "ForwardedHeaders:KnownNetworks). Forwarded headers (X-Forwarded-For, " +
+        "X-Forwarded-Proto) will not be processed. Client IP and scheme come from " +
+        "the direct connection only. Configure trusted proxies when behind a " +
+        "reverse proxy.");
+}
 
 // 500 handler (innermost safety net). Writes DRF-style { detail } JSON.
 app.UseExceptionHandler(errorApp =>

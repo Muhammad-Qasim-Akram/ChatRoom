@@ -347,7 +347,7 @@ public class SignupTests : IAsyncLifetime
             factory = new CustomWebApplicationFactory();
             factory.EnsureDb();
             var client = factory.CreateClient();
-            
+
             // Test register
             var reg = await client.PostAsJsonAsync("/api/auth/register/", new
             {

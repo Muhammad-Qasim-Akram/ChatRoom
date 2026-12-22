@@ -29,6 +29,16 @@ public static class ForwardedHeadersConfiguration
                 throw new InvalidOperationException($"ForwardedHeaders:KnownNetworks contains an invalid CIDR network: '{value}'.");
             options.KnownIPNetworks.Add(network);
         }
+
+        // Fail-closed: if no trusted proxies or networks are configured, do not
+        // process forwarded headers at all. Client-supplied X-Forwarded-For and
+        // X-Forwarded-Proto headers are ignored, preserving the direct connection
+        // IP and scheme. This prevents IP spoofing in unconfigured production
+        // deployments behind no reverse proxy.
+        if (options.KnownProxies.Count == 0 && options.KnownIPNetworks.Count == 0)
+        {
+            options.ForwardedHeaders = ForwardedHeaders.None;
+        }
     }
 
     private static IEnumerable<string> Values(IConfiguration configuration, string key)
