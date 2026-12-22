@@ -198,7 +198,7 @@ public class PostgresConcurrencyTests : IAsyncLifetime
             var del = Task.Run(async () =>
             {
                 await using var db = NewContext();
-                return await NewMessages(db).DeleteAsync(_userId, messageId, ct: CancellationToken.None);
+                return await NewMessages(db).DeleteAsync(_userId, messageId, forEveryone: true, ct: CancellationToken.None);
             });
             var init = Task.Run(async () =>
             {
@@ -237,7 +237,7 @@ public class PostgresConcurrencyTests : IAsyncLifetime
         var tasks = Enumerable.Range(0, 10).Select(_ => Task.Run(async () =>
         {
             await using var db = NewContext();
-            return await NewMessages(db).DeleteAsync(_userId, messageId, ct: CancellationToken.None);
+            return await NewMessages(db).DeleteAsync(_userId, messageId, forEveryone: true, ct: CancellationToken.None);
         })).ToArray();
         await Task.WhenAll(tasks);
 
