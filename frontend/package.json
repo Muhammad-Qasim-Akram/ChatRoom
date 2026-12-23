@@ -69,8 +69,7 @@
     "react-scripts": {
       "webpack-dev-server": {
         "ws": "8.23.4"
-      },
-      "form-data": "3.0.6"
+      }
     },
     "axios": {
       "form-data": "4.0.7"
