@@ -1,4 +1,5 @@
 import React, { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRoot, Root } from 'react-dom/client';
 import { UserRealtimeProvider } from './UserRealtimeContext';
 import * as AuthContextModule from './AuthContext';
@@ -6,12 +7,19 @@ import { tokenStore } from '../auth/tokenStore';
 import * as SessionModule from '../auth/session';
 import * as WsTicketModule from '../api/wsTicket';
 
-declare const jest: any;
-declare const describe: (name: string, fn: () => void) => void;
-declare const beforeEach: (fn: () => void | Promise<void>) => void;
-declare const afterEach: (fn: () => void | Promise<void>) => void;
-declare const it: (name: string, fn: () => void | Promise<void>) => void;
-declare const expect: any;
+type SpyLike<R> = {
+  mockReturnValue(value: R): void;
+  mockResolvedValue(value: R extends Promise<infer T> ? T : never): void;
+  mockRejectedValue(value: unknown): void;
+  mockReset(): void;
+  mockClear(): void;
+  mockResolvedValueOnce(value: R extends Promise<infer T> ? T : never): SpyLike<R>;
+  mockRejectedValueOnce(value: unknown): SpyLike<R>;
+  mockReturnValueOnce(value: R): SpyLike<R>;
+  mock: {
+    results: { type: string; value: unknown }[];
+  };
+};
 
 type FakeSocket = WebSocket & {
   open: () => void;
@@ -33,7 +41,7 @@ class MockWebSocket {
   onclose: ((event: CloseEvent) => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
   sent: string[] = [];
-  constructor(_url: string) {
+  constructor() {
     sockets.push(this as unknown as FakeSocket);
   }
   send(data: string) { this.sent.push(data); }
@@ -52,10 +60,15 @@ class MockWebSocket {
   disconnect() { this.close(); }
 }
 
-let mockedUseAuth: any;
-let mockedTokenStore: any;
-let mockedRefresh: any;
-let mockedTicket: any;
+type UseAuthFn = typeof AuthContextModule.useAuth;
+type TokenAccessFn = typeof tokenStore.getAccess;
+type RefreshFn = typeof SessionModule.refreshAccessToken;
+type TicketFn = typeof WsTicketModule.requestWsTicket;
+
+let mockedUseAuth: SpyLike<ReturnType<UseAuthFn>>;
+let mockedTokenStore: SpyLike<ReturnType<TokenAccessFn>>;
+let mockedRefresh: SpyLike<ReturnType<RefreshFn>>;
+let mockedTicket: SpyLike<ReturnType<TicketFn>>;
 
 describe('UserRealtimeProvider authentication lifecycle', () => {
   let host: HTMLDivElement;
@@ -173,7 +186,7 @@ describe('UserRealtimeProvider authentication lifecycle', () => {
   it('keeps the established socket when AuthContext publishes a refreshed access token', async () => {
     const socket = sockets[0];
     act(() => socket.open());
-    mockedUseAuth.mockReturnValue({ ...mockedUseAuth.mock.results[0].value, accessToken: 'refreshed-access' });
+    mockedUseAuth.mockReturnValue({ ...mockedUseAuth.mock.results[0].value as ReturnType<UseAuthFn>, accessToken: 'refreshed-access' });
     await act(async () => { root.render(<UserRealtimeProvider><span>ready</span></UserRealtimeProvider>); });
     expect(sockets).toHaveLength(1);
     expect(socket.readyState).toBe(WebSocket.OPEN);
@@ -186,7 +199,7 @@ describe('UserRealtimeProvider authentication lifecycle', () => {
     let resolveTicket!: (ticket: string) => void;
     mockedTicket.mockClear();
     mockedTicket.mockReturnValueOnce(new Promise<string>((resolve) => { resolveTicket = resolve; }));
-    mockedUseAuth.mockReturnValue({ ...mockedUseAuth.mock.results[0].value, user: { id: 17 } as ReturnType<typeof AuthContextModule.useAuth>['user'] });
+    mockedUseAuth.mockReturnValue({ ...(mockedUseAuth.mock.results[0].value as ReturnType<UseAuthFn>), user: { id: 17 } as ReturnType<typeof AuthContextModule.useAuth>['user'] });
     mockedTokenStore.mockReturnValue('initial-access');
     host = document.createElement('div');
     document.body.appendChild(host);

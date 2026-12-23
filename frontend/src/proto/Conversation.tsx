@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useAuth } from '../context/AuthContext';
-import { tokenStore } from '../auth/tokenStore';
 import { refreshAccessToken } from '../auth/session';
+import { tokenStore } from '../auth/tokenStore';
 import { deleteMessage, getMessages, getRoom, markRead, translateMessage } from '../api/chat';
 import { isWsTicketAuthenticationFailure, requestWsTicket } from '../api/wsTicket';
 import { compressImage, compressVideo, fetchDownloadBlob, getDownloadUrl, getThumbnailUrl, saveBlobAs, saveBlobWithPicker, uploadFile } from '../api/files';
@@ -48,7 +47,7 @@ interface UploadVM {
 
 interface FlySpec {
   rect: DOMRect;
-  html?: string;
+  node?: HTMLElement;
   text?: string;
   delay: number;
 }
@@ -729,10 +728,25 @@ function FileAttachment({ attachment, autoDownload = true }: { attachment: VMAtt
   const [mediaSrc, setMediaSrc] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const srcRetryRef = useRef(false);
+  const objectUrlRef = useRef<string | null>(null);
   const mime = attachment.mime ?? '';
   const isImage = attachment.kind === 'image' || mime.startsWith('image/');
   const isVideo = mime.startsWith('video/');
   const isAudio = mime.startsWith('audio/');
+
+  const setRemoteSrc = (url: string) => {
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+      objectUrlRef.current = null;
+    }
+    setMediaSrc(url);
+  };
+
+  const setBlobSrc = (url: string) => {
+    if (objectUrlRef.current && objectUrlRef.current !== url) URL.revokeObjectURL(objectUrlRef.current);
+    objectUrlRef.current = url;
+    setMediaSrc(url);
+  };
 
   useEffect(() => {
     if (!isImage || attachment.id <= 0) return;
@@ -752,13 +766,21 @@ function FileAttachment({ attachment, autoDownload = true }: { attachment: VMAtt
     let cancelled = false;
     getDownloadUrl(attachment.id)
       .then((res) => {
-        if (!cancelled) setMediaSrc(res.url);
+        if (!cancelled) setRemoteSrc(res.url);
       })
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
   }, [attachment.id, isVideo, isAudio, autoDownload]);
+
+  useEffect(() => {
+    return () => {
+      const url = objectUrlRef.current;
+      if (url) URL.revokeObjectURL(url);
+      objectUrlRef.current = null;
+    };
+  }, []);
 
   const open = () => {
     if (attachment.id <= 0) return;
@@ -784,11 +806,11 @@ function FileAttachment({ attachment, autoDownload = true }: { attachment: VMAtt
     try {
       const blob = await fetchDownloadBlob(attachment.id);
       saveBlobAs(blob, attachment.name);
-      setMediaSrc(URL.createObjectURL(blob));
+      setBlobSrc(URL.createObjectURL(blob));
     } catch {
       try {
         const res = await getDownloadUrl(attachment.id);
-        setMediaSrc(res.url);
+        setRemoteSrc(res.url);
       } catch {
         // Best effort only.
       }
@@ -952,7 +974,6 @@ function TranslateButton({ tr, onOpen }: { tr: TranslationVM | undefined; onOpen
 }
 
 export default function Conversation({ slug, roomId, roomName, meUsername, onToast, onReadUpTo, onProfileClick, autoDownloadMedia = true, blockedUsers = [], peerUsername = null }: ConversationProps) {
-  const { accessToken } = useAuth();
   const [remoteBlocked, setRemoteBlocked] = useState(false);
   const [messages, setMessages] = useState<VM[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1037,8 +1058,6 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
     setTranslations({});
     setTmenu(null);
     setPickerOpen(false);
-    previewUrlRef.current.forEach((url) => URL.revokeObjectURL(url));
-    previewUrlRef.current.clear();
     choiceFilesRef.current.clear();
     setPending([]);
     setTypingUsers([]);
@@ -1056,6 +1075,8 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       });
     return () => {
       cancelled = true;
+      previewUrlRef.current.forEach((url) => URL.revokeObjectURL(url));
+      previewUrlRef.current.clear();
     };
   }, [slug, scrollBottom]);
 
@@ -1520,11 +1541,8 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
         const target = inner.getBoundingClientRect();
         specs.forEach((spec) => {
           let node: HTMLElement | null = null;
-          if (spec.html) {
-            const holder = document.createElement('div');
-            holder.innerHTML = spec.html;
-            const first = holder.firstElementChild;
-            if (first instanceof HTMLElement) node = first;
+          if (spec.node) {
+            node = spec.node;
           } else {
             node = document.createElement('div');
             node.className = 'flytext';
@@ -1533,7 +1551,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           if (!node) return;
           const r = spec.rect;
           node.style.cssText += `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;${
-            spec.html ? `height:${r.height}px;` : ''
+            spec.node ? `height:${r.height}px;` : ''
           }margin:0;z-index:90;pointer-events:none;overflow:hidden;box-sizing:border-box;`;
           document.body.appendChild(node);
           const dx = target.left - r.left;
@@ -1784,7 +1802,9 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
       ? Array.from(compRef.current.querySelectorAll<HTMLElement>('[data-upload-key]'))
       : [];
     previewEls.slice(0, 3).forEach((el, i) => {
-      specs.push({ rect: el.getBoundingClientRect(), html: el.outerHTML, delay: i * 45 });
+      const node = el.cloneNode(true) as HTMLElement;
+      node.removeAttribute('id');
+      specs.push({ rect: el.getBoundingClientRect(), node, delay: i * 45 });
     });
     if (specs.length === 0 && text) {
       const box = compRef.current?.querySelector<HTMLElement>('.compbox');

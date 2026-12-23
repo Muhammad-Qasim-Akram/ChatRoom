@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { getAvatarUrl } from '../api/files';
+import { fetchAvatarUrl, getAvatarCacheGeneration, getCachedAvatarUrl } from '../api/avatarUrls';
 
 export function hueFor(name: string): number {
   let h = 0;
@@ -18,19 +19,6 @@ function usable(url: string | null | undefined): boolean {
   return !!url && /^(https?:|data:|blob:)/.test(url);
 }
 
-const avatarUrlCache = new Map<number, { url: string; exp: number }>();
-const avatarInflight = new Map<number, Promise<string | null>>();
-
-function cachedAvatar(id: number): string | null {
-  const hit = avatarUrlCache.get(id);
-  if (!hit) return null;
-  if (hit.exp <= Date.now()) {
-    avatarUrlCache.delete(id);
-    return null;
-  }
-  return hit.url;
-}
-
 function avatarIdFromUrl(url: string | null | undefined): number | null {
   if (!url) return null;
   const m = /^\/api\/files\/avatars\/(\d+)$/.exec(url.trim());
@@ -46,8 +34,9 @@ export function useResolvedAvatar(imageUrl: string | null | undefined): string |
   const avatarId = avatarIdFromUrl(imageUrl);
   const direct =
     imageUrl && avatarId === null && usable(imageUrl) ? imageUrl : null;
+  const generation = getAvatarCacheGeneration();
   const [fetched, setFetched] = useState<string | null>(() =>
-    avatarId !== null ? cachedAvatar(avatarId) : null
+    avatarId !== null ? getCachedAvatarUrl(avatarId, generation) : null
   );
 
   useEffect(() => {
@@ -55,36 +44,19 @@ export function useResolvedAvatar(imageUrl: string | null | undefined): string |
       setFetched(null);
       return;
     }
-    const cached = cachedAvatar(avatarId);
+    const cached = getCachedAvatarUrl(avatarId, generation);
     if (cached) {
       setFetched(cached);
       return;
     }
     let cancelled = false;
-    let pending = avatarInflight.get(avatarId);
-    if (!pending) {
-      pending = getAvatarUrl(avatarId)
-        .then((r) => {
-          if (r.url) {
-            const ttl = Math.max(30, (r.expires_in ?? 300) - 30);
-            avatarUrlCache.set(avatarId, { url: r.url, exp: Date.now() + ttl * 1000 });
-          }
-          return r.url || null;
-        })
-        .catch(() => null)
-        .then((u) => {
-          avatarInflight.delete(avatarId);
-          return u;
-        });
-      avatarInflight.set(avatarId, pending);
-    }
-    void pending.then((u) => {
+    void fetchAvatarUrl(avatarId, generation, getAvatarUrl).then((u) => {
       if (!cancelled) setFetched(u);
     });
     return () => {
       cancelled = true;
     };
-  }, [avatarId]);
+  }, [avatarId, generation]);
 
   return direct ?? fetched;
 }

@@ -269,6 +269,7 @@ export default function AuthScreen({ mode, token }: AuthScreenProps) {
         try {
           await resetPassword({ token, new_password: vals.nP ?? '' });
           clearSession();
+          window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
           setView('login');
           toast('Password updated. Sign in with your new password.');
         } catch (err) {

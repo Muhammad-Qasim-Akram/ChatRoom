@@ -2595,6 +2595,15 @@ function SettingsDialog({
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const avatarPreviewRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      const url = avatarPreviewRef.current;
+      if (url) URL.revokeObjectURL(url);
+      avatarPreviewRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (openToken === 0) return;
@@ -2626,6 +2635,10 @@ function SettingsDialog({
       }
       if (!cancelled) {
         setAvatarFile(null);
+        if (avatarPreviewRef.current) {
+          URL.revokeObjectURL(avatarPreviewRef.current);
+          avatarPreviewRef.current = null;
+        }
         setAvatarPreview(null);
         setAvatarRemoved(false);
         setSaveError('');
@@ -2683,8 +2696,13 @@ function SettingsDialog({
       const cropped = new File([blob], 'avatar.webp', { type: 'image/webp' });
       setAvatarFile(cropped);
       setAvatarRemoved(false);
-      if (avatarPreview) URL.revokeObjectURL(avatarPreview);
-      setAvatarPreview(URL.createObjectURL(cropped));
+      if (avatarPreviewRef.current) {
+        URL.revokeObjectURL(avatarPreviewRef.current);
+        avatarPreviewRef.current = null;
+      }
+      const preview = URL.createObjectURL(cropped);
+      avatarPreviewRef.current = preview;
+      setAvatarPreview(preview);
     } catch {
       onToast('Could not use that photo. Try another image.');
     }
@@ -2755,7 +2773,12 @@ function SettingsDialog({
   const shownName = form.display_name || myProfile?.username || '';
 
   return (
-    <dialog id="dSet" ref={dialogRef} aria-labelledby="dSet-t">
+    <dialog id="dSet" ref={dialogRef} aria-labelledby="dSet-t" onClose={() => {
+      const url = avatarPreviewRef.current;
+      if (url) URL.revokeObjectURL(url);
+      avatarPreviewRef.current = null;
+      setAvatarPreview(null);
+    }}>
       <h2 id="dSet-t">Settings</h2>
       <div className="ph-row">
         <span
@@ -2782,9 +2805,12 @@ function SettingsDialog({
               type="button"
               className="lk"
               style={{ marginLeft: 12 }}
-              onClick={() => {
+onClick={() => {
                 setAvatarFile(null);
-                if (avatarPreview) URL.revokeObjectURL(avatarPreview);
+                if (avatarPreviewRef.current) {
+                  URL.revokeObjectURL(avatarPreviewRef.current);
+                  avatarPreviewRef.current = null;
+                }
                 setAvatarPreview(null);
                 setAvatarRemoved(true);
               }}
