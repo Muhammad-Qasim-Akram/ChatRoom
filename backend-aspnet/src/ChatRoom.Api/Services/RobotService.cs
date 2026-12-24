@@ -245,8 +245,8 @@ if (root.TryGetProperty("choices", out var choices) && choices.ValueKind == Json
         sb.Append("- You CAN see and understand images. When the user sends you an image (with or without a caption), describe what you see, answer questions about it, OCR text if present, and be helpful.\n");
         sb.Append("- If the image contains text, you can read and transcribe it.\n");
         sb.Append("- Keep image descriptions concise but accurate.\n\n");
-        sb.Append("Only use the user's contact info and profile above when answering. Never invent contacts or rooms. ");
-        sb.Append("Reply in the same language as the user's message.");
+        sb.Append(" Only use the user's contact info and profile above when answering. Never invent contacts or rooms. ");
+        sb.Append(" Reply in the same language as the user's message.");
 
         return sb.ToString();
     }

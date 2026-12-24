@@ -521,7 +521,7 @@ app.UseCors("AllowFrontend");
 
 app.UseRateLimiter();
 
-app.UseWebSockets();                       // enable raw WebSocket support (Django Channels equivalent)
+app.UseWebSockets();                       
 app.UseMiddleware<ChatWebSocketMiddleware>(); // handles ws/chat/{slug}/?token=...
 
 app.UseAuthentication(); // must come before UseAuthorization
@@ -534,3 +534,6 @@ app.Run();
 
 // Exposed so integration tests (WebApplicationFactory<Program>) can boot the app.
 public partial class Program { }
+
+
+
