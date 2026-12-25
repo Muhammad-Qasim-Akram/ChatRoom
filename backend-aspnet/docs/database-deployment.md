@@ -47,6 +47,13 @@ Set `ConnectionStrings__Default` in the controlled deployment environment for EF
 
 For rolling deployments, prefer expand-and-contract changes: add nullable columns/tables first, deploy code that can handle both schema versions, backfill if needed, and only remove old columns or constraints in a later deployment after old API instances are gone. Review lock duration, table rewrites, indexes, and rollback limits in the generated SQL before applying it.
 
-## Startup seeding behavior
+## Health endpoints
+
+The API exposes unauthenticated infrastructure endpoints:
+
+- `GET /health/live` returns 200 while the process can respond. It does not check the database, so a temporary PostgreSQL outage does not cause an orchestrator to restart the process.
+- `GET /health/ready` returns 200 only when PostgreSQL is reachable and no EF Core migrations are pending. It returns 503 when the database is unavailable or required migrations are pending. Optional services such as LiveKit and email delivery are not part of readiness.
+
+Docker images use `/health/live` for the container healthcheck. Reverse proxies and future orchestrators may use `/health/live` for liveness and `/health/ready` for readiness. Neither endpoint returns connection strings, secrets, or internal exception details.
 
 The Robot user is created only when missing. Existing Robot user fields are left as stored. Its profile is created if missing; on each normal API startup or explicit seed command, an existing profile is marked online and its `LastSeen` is refreshed. Its existing Bio and other fields are preserved. Seeding requires the schema to have already been migrated.

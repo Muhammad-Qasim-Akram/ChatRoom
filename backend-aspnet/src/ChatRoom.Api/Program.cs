@@ -5,6 +5,7 @@ using System.Text.Json;
 using ChatRoom.Api.BackgroundServices;
 using ChatRoom.Api.Data;
 using ChatRoom.Api.Data.Entities;
+using ChatRoom.Api.Health;
 using ChatRoom.Api.Middleware;
 using ChatRoom.Api.Realtime;
 using ChatRoom.Api.Security;
@@ -107,6 +108,10 @@ if (string.IsNullOrWhiteSpace(jwt.SigningKey))
         "or the environment variable Jwt__SigningKey.");
 }
 builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection("Jwt"));
+
+// Health checks
+builder.Services.AddHealthChecks()
+    .AddCheck<DatabaseReadinessHealthCheck>("database", tags: new[] { "ready" });
 
 // Auth options
 builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection("Auth"));
