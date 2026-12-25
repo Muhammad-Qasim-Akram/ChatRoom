@@ -1,7 +1,21 @@
-import { useEffect, useId, useRef, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { AddMemberSkipDto } from "../types/chat";
-import "./room-settings.css";
 import "./add-members.css";
+
+const VALID = /^[a-z0-9_.-]{2,32}$/i;
+const clean = (s: string) => s.replace(/^@+/, "").trim().toLowerCase();
+
+export interface AddMembersDialogProps {
+  open: boolean;
+  input: string;
+  error: string;
+  issues: AddMemberSkipDto[];
+  addedCount: number;
+  busy: boolean;
+  onInput: (value: string) => void;
+  onSubmit: () => void;
+  onClose: () => void;
+}
 
 export function UserPlusIcon({ size = 20 }: { size?: number }) {
   return (
@@ -22,18 +36,6 @@ export function UserPlusIcon({ size = 20 }: { size?: number }) {
       <line x1="23" y1="11" x2="17" y2="11" />
     </svg>
   );
-}
-
-export interface AddMembersDialogProps {
-  open: boolean;
-  input: string;
-  error: string;
-  issues: AddMemberSkipDto[];
-  addedCount: number;
-  busy: boolean;
-  onInput: (value: string) => void;
-  onSubmit: () => void;
-  onClose: () => void;
 }
 
 function issueMessage(reason: string): string {
@@ -66,140 +68,140 @@ export default function AddMembersDialog({
   onSubmit,
   onClose,
 }: AddMembersDialogProps) {
-  const titleId = useId();
+  const [chips, setChips] = useState<string[]>([]);
+  const [text, setText] = useState("");
+  const [msg, setMsg] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!open) return;
-    const prev = document.activeElement as HTMLElement | null;
-    const t = window.setTimeout(() => inputRef.current?.focus(), 0);
-    return () => {
-      window.clearTimeout(t);
-      prev?.focus?.();
-    };
-  }, [open]);
-
-  function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      onClose();
+    if (!open) {
+      setChips([]);
+      setText("");
+      setMsg("");
       return;
     }
-    if (e.key === "Enter" && e.target === inputRef.current) {
-      e.preventDefault();
-      onSubmit();
-    }
+    const t = setTimeout(() => inputRef.current?.focus(), 0);
+    const onKey: EventListener = (e) => {
+      if ((e as unknown as { key: string }).key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      clearTimeout(t);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, onClose]);
+
+  useEffect(() => {
+    if (!open) return;
+    const parts = input.split(/[\s,;]+/).map(clean).filter(Boolean);
+    const valid = parts.filter((u) => VALID.test(u));
+    setChips(valid);
+  }, [input, open]);
+
+  function commit(raw: string) {
+    const parts = raw.split(/[\s,;]+/).map(clean).filter(Boolean);
+    const all = [...chips, ...parts];
+    const next = all.filter((u, i) => all.indexOf(u) === i && VALID.test(u));
+    const problem = parts.find((u) => !VALID.test(u));
+    setChips(next);
+    setText("");
+    setMsg(problem ? `"${problem}" isn't a valid username. Use letters, numbers, _ . or -` : "");
+    onInput(next.join(", "));
   }
 
-  const names = input.trim() ? input.trim().split(/[\s,]+/).filter(Boolean).length : 0;
-  const describedBy =
-    [error ? "panelAddMemberError" : null, issues.length ? "panelAddMemberIssues" : null]
-      .filter(Boolean)
-      .join(" ") || undefined;
-  const stateText = busy
-    ? "Adding…"
-    : addedCount > 0
-      ? "Some added — review below"
-      : issues.length > 0
-        ? "Check the names below"
-        : "Press Enter to add";
+  function onFieldKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "Escape") { e.stopPropagation(); onClose(); return; }
+    if ((e.key === "Enter" || e.key === "," || e.key === " ") && text.trim()) { e.preventDefault(); commit(text); }
+    else if (e.key === "Enter" && !text.trim() && chips.length) { e.preventDefault(); onSubmit(); }
+    else if (e.key === "Backspace" && !text && chips.length) { e.preventDefault(); setChips((c) => c.slice(0, -1)); }
+  }
+
+  function toggle(username: string) {
+    setMsg("");
+    const next = chips.includes(username) ? chips.filter((u) => u !== username) : [...chips, username];
+    setChips(next);
+    onInput(next.join(", "));
+  }
+
+  const q = clean(text);
+  const n = chips.length + (text.trim() && VALID.test(q) ? 1 : 0);
+  const issueSet = new Set(issues.map((i) => i.username));
 
   return (
     <div
-      className="rs-scrim"
-      data-members-scrim="true"
+      className="am-scrim"
       data-state={open ? "open" : "closed"}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div
-        id="dAddMember"
-        className="rs-card am-card"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        onKeyDown={onKeyDown}
-      >
+      <div className="rs-card am-card" role="dialog" aria-modal="true" aria-labelledby="am-t">
         <div className="am-head">
           <div className="am-headtxt">
-            <h2 id={titleId}>Add members</h2>
+            <h2 id="am-t">Add members</h2>
             <p className="mu">Invite people to this room by username.</p>
           </div>
-          <button type="button" className="rs-x" onClick={onClose} aria-label="Close add members">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-              <path d="M6 6l12 12M18 6L6 18" />
-            </svg>
+          <button type="button" className="am-x" onClick={onClose} aria-label="Close add members">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
           </button>
         </div>
 
         <div className="am-body">
-          <div className="am-intro">
-            <span className="am-ic" aria-hidden="true">
-              <UserPlusIcon />
-            </span>
-            <p>Type one or more usernames, separated by commas or spaces. Valid names are added right away; anything that can't be added is listed below.</p>
-          </div>
-
-          <div className="am-field">
-            <label className="am-label" htmlFor="panelAddMember">
-              Usernames
-              <span>{names ? `${names} name${names === 1 ? "" : "s"}` : "Separate with commas or spaces"}</span>
-            </label>
+          <div className="am-field" onClick={() => inputRef.current?.focus()}>
+            {chips.map((u) => {
+              const bad = issueSet.has(u);
+              return (
+                <span key={u} className={"am-chip" + (bad ? " bad" : "")}>
+                  @{u}
+                  <button aria-label={`Remove ${u}`} onClick={(e) => { e.stopPropagation(); toggle(u); }}>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                  </button>
+                </span>
+              );
+            })}
             <input
-              id="panelAddMember"
               ref={inputRef}
               className="am-in"
-              value={input}
-              onChange={(e) => onInput(e.target.value)}
-              placeholder="e.g. alice, bob"
-              autoComplete="off"
-              spellCheck={false}
-              aria-invalid={error || issues.length > 0 ? true : undefined}
-              aria-describedby={describedBy}
+              value={text}
+              aria-label="Username"
+              placeholder={chips.length ? "Add another" : "Type or paste usernames"}
+              onChange={(e) => {
+                if (/[,;\s]$/.test(e.target.value) && e.target.value.trim()) { commit(e.target.value); }
+                else setText(e.target.value);
+              }}
+              onPaste={(e) => {
+                const t = e.clipboardData.getData("text");
+                if (/[\s,;]/.test(t.trim())) { e.preventDefault(); commit(text + t); }
+              }}
+              onKeyDown={onFieldKeyDown}
             />
-            <div className="am-hint">
-              <span>Commas or spaces both work.</span>
-              <span className="am-kbd">Enter ↵</span>
-            </div>
-            {error ? (
-              <p id="panelAddMemberError" className="am-err" role="alert">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <circle cx="12" cy="12" r="9" />
-                  <path d="M12 7.5v6M12 16.2v.1" />
-                </svg>
-                {error}
-              </p>
-            ) : null}
-            {issues.length > 0 ? (
-              <div id="panelAddMemberIssues" className="am-issues" role="alert">
-                <div className="am-issues-title">{addedCount > 0 ? `Added ${addedCount}` : "Not added"}</div>
-                <ul className="am-issues-list">
-                  {issues.map((issue, index) => (
-                    <li key={`${issue.username}:${issue.reason}:${index}`}>
-                      <b>@{issue.username}</b>
-                      <span>{issueMessage(issue.reason)}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
           </div>
+          <div className={"am-msg" + (msg ? " err" : "")} role="status">{msg || "Press Enter or comma after each name."}</div>
+          {error ? (
+            <p className="am-err" role="alert">{error}</p>
+          ) : null}
+          {issues.length > 0 ? (
+            <div className="am-issues" role="alert">
+              <div className="am-issues-title">{addedCount > 0 ? `Added ${addedCount}` : "Not added"}</div>
+              <ul className="am-issues-list">
+                {issues.map((issue, index) => (
+                  <li key={`${issue.username}:${issue.reason}:${index}`}>
+                    <b>@{issue.username}</b>
+                    <span>{issueMessage(issue.reason)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </div>
 
         <div className="am-foot">
-          <span className="am-state">{stateText}</span>
-          <button type="button" id="panelAddMemberCancel" className="rs-pill rs-soft" onClick={onClose}>
+          <span className="am-state">
+            {busy ? "Adding…" : addedCount > 0 ? "Some added — review below" : issues.length > 0 ? "Check the names below" : "Press Enter to add"}
+          </span>
+          <button type="button" id="panelAddMemberCancel" className="am-pill am-soft" onClick={onClose}>
             Cancel
           </button>
-          <button
-            id="panelAddMemberConfirm"
-            type="button"
-            className="rs-pill rs-go"
-            disabled={busy || input.trim() === ""}
-            onClick={onSubmit}
-          >
-            {busy ? "Adding…" : "Add"}
+          <button type="button" id="panelAddMemberConfirm" className="am-pill am-go" disabled={!n || busy} onClick={onSubmit}>
+            {busy ? "Adding…" : n > 1 ? `Add ${n} people` : "Add"}
           </button>
         </div>
       </div>
