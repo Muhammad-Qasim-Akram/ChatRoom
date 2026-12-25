@@ -50,26 +50,53 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
         if (Environment.GetEnvironmentVariable("WebSockets__AllowQueryToken") is null)
             Environment.SetEnvironmentVariable("WebSockets__AllowQueryToken", "true");
         // Disable rate limiting for tests - high limits + 1 second windows
-        Environment.SetEnvironmentVariable("Auth__Login__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__Login__WindowSeconds", "1");
-        Environment.SetEnvironmentVariable("Auth__Register__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__Register__WindowSeconds", "1");
-        Environment.SetEnvironmentVariable("Auth__VerifyEmail__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__VerifyEmail__WindowSeconds", "1");
-        Environment.SetEnvironmentVariable("Auth__ResendVerification__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__ResendVerification__WindowSeconds", "1");
-        Environment.SetEnvironmentVariable("Auth__ResendVerificationHourly__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__ResendVerificationHourly__WindowSeconds", "1");
-        Environment.SetEnvironmentVariable("Auth__ForgotPassword__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__ForgotPassword__WindowSeconds", "1");
-        Environment.SetEnvironmentVariable("Auth__ForgotPasswordHourly__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__ForgotPasswordHourly__WindowSeconds", "1");
-        Environment.SetEnvironmentVariable("Auth__ResetPassword__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__ResetPassword__WindowSeconds", "1");
-        Environment.SetEnvironmentVariable("Auth__UsernameAvailable__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__UsernameAvailable__WindowSeconds", "1");
-        Environment.SetEnvironmentVariable("Auth__ChangePassword__PermitLimit", "1000");
-        Environment.SetEnvironmentVariable("Auth__ChangePassword__WindowSeconds", "1");
+        // Only set if not already configured by the test (allows rate-limit tests to use low limits).
+        if (Environment.GetEnvironmentVariable("Auth__Login__PermitLimit") is null)
+            Environment.SetEnvironmentVariable("Auth__Login__PermitLimit", "1000");
+        if (Environment.GetEnvironmentVariable("Auth__Login__WindowSeconds") is null)
+            Environment.SetEnvironmentVariable("Auth__Login__WindowSeconds", "1");
+        if (Environment.GetEnvironmentVariable("Auth__Register__PermitLimit") is null)
+            Environment.SetEnvironmentVariable("Auth__Register__PermitLimit", "1000");
+        if (Environment.GetEnvironmentVariable("Auth__Register__WindowSeconds") is null)
+            Environment.SetEnvironmentVariable("Auth__Register__WindowSeconds", "1");
+        if (Environment.GetEnvironmentVariable("Auth__VerifyEmail__PermitLimit") is null)
+            Environment.SetEnvironmentVariable("Auth__VerifyEmail__PermitLimit", "1000");
+        if (Environment.GetEnvironmentVariable("Auth__VerifyEmail__WindowSeconds") is null)
+            Environment.SetEnvironmentVariable("Auth__VerifyEmail__WindowSeconds", "1");
+        if (Environment.GetEnvironmentVariable("Auth__ResendVerification__PermitLimit") is null)
+            Environment.SetEnvironmentVariable("Auth__ResendVerification__PermitLimit", "1000");
+        if (Environment.GetEnvironmentVariable("Auth__ResendVerification__WindowSeconds") is null)
+            Environment.SetEnvironmentVariable("Auth__ResendVerification__WindowSeconds", "1");
+        if (Environment.GetEnvironmentVariable("Auth__ResendVerificationHourly__PermitLimit") is null)
+            Environment.SetEnvironmentVariable("Auth__ResendVerificationHourly__PermitLimit", "1000");
+        if (Environment.GetEnvironmentVariable("Auth__ResendVerificationHourly__WindowSeconds") is null)
+            Environment.SetEnvironmentVariable("Auth__ResendVerificationHourly__WindowSeconds", "1");
+        if (Environment.GetEnvironmentVariable("Auth__ForgotPassword__PermitLimit") is null)
+            Environment.SetEnvironmentVariable("Auth__ForgotPassword__PermitLimit", "1000");
+        if (Environment.GetEnvironmentVariable("Auth__ForgotPassword__WindowSeconds") is null)
+            Environment.SetEnvironmentVariable("Auth__ForgotPassword__WindowSeconds", "1");
+        if (Environment.GetEnvironmentVariable("Auth__ForgotPasswordHourly__PermitLimit") is null)
+            Environment.SetEnvironmentVariable("Auth__ForgotPasswordHourly__PermitLimit", "1000");
+        if (Environment.GetEnvironmentVariable("Auth__ForgotPasswordHourly__WindowSeconds") is null)
+            Environment.SetEnvironmentVariable("Auth__ForgotPasswordHourly__WindowSeconds", "1");
+        if (Environment.GetEnvironmentVariable("Auth__ResetPassword__PermitLimit") is null)
+            Environment.SetEnvironmentVariable("Auth__ResetPassword__PermitLimit", "1000");
+        if (Environment.GetEnvironmentVariable("Auth__ResetPassword__WindowSeconds") is null)
+            Environment.SetEnvironmentVariable("Auth__ResetPassword__WindowSeconds", "1");
+        if (Environment.GetEnvironmentVariable("Auth__UsernameAvailable__PermitLimit") is null)
+            Environment.SetEnvironmentVariable("Auth__UsernameAvailable__PermitLimit", "1000");
+        if (Environment.GetEnvironmentVariable("Auth__UsernameAvailable__WindowSeconds") is null)
+            Environment.SetEnvironmentVariable("Auth__UsernameAvailable__WindowSeconds", "1");
+        if (Environment.GetEnvironmentVariable("Auth__ChangePassword__PermitLimit") is null)
+            Environment.SetEnvironmentVariable("Auth__ChangePassword__PermitLimit", "1000");
+        if (Environment.GetEnvironmentVariable("Auth__ChangePassword__WindowSeconds") is null)
+            Environment.SetEnvironmentVariable("Auth__ChangePassword__WindowSeconds", "1");
+        if (Environment.GetEnvironmentVariable("Auth__GlobalEmergencyPermitLimit") is null)
+            Environment.SetEnvironmentVariable("Auth__GlobalEmergencyPermitLimit", "1000");
+        if (Environment.GetEnvironmentVariable("Auth__GlobalEmergencyWindowSeconds") is null)
+            Environment.SetEnvironmentVariable("Auth__GlobalEmergencyWindowSeconds", "1");
+        if (Environment.GetEnvironmentVariable("Auth__LoginAccountFailureThreshold") is null)
+            Environment.SetEnvironmentVariable("Auth__LoginAccountFailureThreshold", "1000");
         // NOTE: Signup options are NOT set here - tests must set them before creating the factory
         // to avoid test pollution. Defaults from appsettings.json will be used if not set.
 

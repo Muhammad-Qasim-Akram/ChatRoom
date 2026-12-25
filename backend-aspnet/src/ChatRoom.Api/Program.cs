@@ -126,11 +126,13 @@ builder.Services.Configure<EmailOptions>(builder.Configuration.GetSection("Email
 // Rate limiting
 builder.Services.AddRateLimiter(options =>
 {
+    var authOptions = builder.Configuration.GetSection("Auth").Get<AuthOptions>() ?? new AuthOptions();
+
     options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(ctx =>
         RateLimitPartition.GetFixedWindowLimiter("global", _ => new FixedWindowRateLimiterOptions
         {
-            PermitLimit = 1000,
-            Window = TimeSpan.FromMinutes(1),
+            PermitLimit = authOptions.GlobalEmergencyPermitLimit,
+            Window = TimeSpan.FromSeconds(authOptions.GlobalEmergencyWindowSeconds),
         }));
 
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -146,72 +148,119 @@ builder.Services.AddRateLimiter(options =>
         await context.HttpContext.Response.WriteAsJsonAsync(new { error = "rate_limited", retry_after_seconds = window }, token);
     };
 
-    // Named policies for auth endpoints (configured via AuthOptions)
-    var authOptions = builder.Configuration.GetSection("Auth").Get<AuthOptions>() ?? new AuthOptions();
+    // Auth rate limiting with per-IP and per-account partitions.
+    // Partition keys are resolved from HttpContext.Items["RateLimit:Ip"] and
+    // HttpContext.Items["RateLimit:Account"], populated by AuthRateLimitContextMiddleware
+    // (registered in the pipeline before UseRateLimiter).
 
-    options.AddFixedWindowLimiter("auth_login", o =>
-    {
-        o.PermitLimit = authOptions.Login.PermitLimit;
-        o.Window = TimeSpan.FromSeconds(authOptions.Login.WindowSeconds);
-        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
-        o.QueueLimit = 0;
-    });
-    options.AddFixedWindowLimiter("auth_register", o =>
-    {
-        o.PermitLimit = authOptions.Register.PermitLimit;
-        o.Window = TimeSpan.FromSeconds(authOptions.Register.WindowSeconds);
-        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
-        o.QueueLimit = 0;
-    });
-    options.AddFixedWindowLimiter("auth_verify_email", o =>
-    {
-        o.PermitLimit = authOptions.VerifyEmail.PermitLimit;
-        o.Window = TimeSpan.FromSeconds(authOptions.VerifyEmail.WindowSeconds);
-        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
-        o.QueueLimit = 0;
-    });
-    options.AddFixedWindowLimiter("auth_resend_verification", o =>
-    {
-        o.PermitLimit = authOptions.ResendVerification.PermitLimit;
-        o.Window = TimeSpan.FromSeconds(authOptions.ResendVerification.WindowSeconds);
-        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
-        o.QueueLimit = 0;
-    });
-    options.AddFixedWindowLimiter("auth_forgot_password", o =>
-    {
-        o.PermitLimit = authOptions.ForgotPassword.PermitLimit;
-        o.Window = TimeSpan.FromSeconds(authOptions.ForgotPassword.WindowSeconds);
-        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
-        o.QueueLimit = 0;
-    });
-    options.AddFixedWindowLimiter("auth_reset_password", o =>
-    {
-        o.PermitLimit = authOptions.ResetPassword.PermitLimit;
-        o.Window = TimeSpan.FromSeconds(authOptions.ResetPassword.WindowSeconds);
-        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
-        o.QueueLimit = 0;
-    });
-    options.AddFixedWindowLimiter("auth_change_password", o =>
-    {
-        o.PermitLimit = authOptions.ChangePassword.PermitLimit;
-        o.Window = TimeSpan.FromSeconds(authOptions.ChangePassword.WindowSeconds);
-        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
-        o.QueueLimit = 0;
-    });
-    options.AddFixedWindowLimiter("auth_username_available", o =>
-    {
-        o.PermitLimit = authOptions.UsernameAvailable.PermitLimit;
-        o.Window = TimeSpan.FromSeconds(authOptions.UsernameAvailable.WindowSeconds);
-        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
-        o.QueueLimit = 0;
-    });
-    options.AddFixedWindowLimiter("auth_refresh", o =>
-    {
-        o.PermitLimit = 50;
-        o.Window = TimeSpan.FromMinutes(1);
-        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
-        o.QueueLimit = 0;
-    });
+    string IpPartitionKey(HttpContext ctx) =>
+        ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+
+    string AccountPartitionKey(HttpContext ctx) =>
+        ctx.Items.TryGetValue("RateLimit:Account", out var account) && account is string acct && !string.IsNullOrWhiteSpace(acct)
+            ? $"acct:{acct}"
+            : "anon";
+
+    int PerAccountPermitLimit(int perIpLimit) => Math.Max(perIpLimit * 3, 30);
+
+    // Login: per-IP + per-account + global emergency.
+    options.AddPolicy("auth_login_per_ip", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        IpPartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = authOptions.Login.PermitLimit,
+            Window = TimeSpan.FromSeconds(authOptions.Login.WindowSeconds),
+            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+            QueueLimit = 0,
+        }));
+
+    options.AddPolicy("auth_login_per_account", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        AccountPartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = PerAccountPermitLimit(authOptions.Login.PermitLimit),
+            Window = TimeSpan.FromSeconds(authOptions.Login.WindowSeconds),
+            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+            QueueLimit = 0,
+        }));
+
+    // Register: per-IP only (no account exists yet).
+    options.AddPolicy("auth_register_per_ip", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        IpPartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = authOptions.Register.PermitLimit,
+            Window = TimeSpan.FromSeconds(authOptions.Register.WindowSeconds),
+            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+            QueueLimit = 0,
+        }));
+
+    // Verify email: per-IP only.
+    options.AddPolicy("auth_verify_email_per_ip", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        IpPartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = authOptions.VerifyEmail.PermitLimit,
+            Window = TimeSpan.FromSeconds(authOptions.VerifyEmail.WindowSeconds),
+            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+            QueueLimit = 0,
+        }));
+
+    // Resend verification: per-IP only.
+    options.AddPolicy("auth_resend_verification_per_ip", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        IpPartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = authOptions.ResendVerification.PermitLimit,
+            Window = TimeSpan.FromSeconds(authOptions.ResendVerification.WindowSeconds),
+            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+            QueueLimit = 0,
+        }));
+
+    // Forgot password: per-IP only.
+    options.AddPolicy("auth_forgot_password_per_ip", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        IpPartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = authOptions.ForgotPassword.PermitLimit,
+            Window = TimeSpan.FromSeconds(authOptions.ForgotPassword.WindowSeconds),
+            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+            QueueLimit = 0,
+        }));
+
+    // Reset password: per-IP only.
+    options.AddPolicy("auth_reset_password_per_ip", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        IpPartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = authOptions.ResetPassword.PermitLimit,
+            Window = TimeSpan.FromSeconds(authOptions.ResetPassword.WindowSeconds),
+            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+            QueueLimit = 0,
+        }));
+
+    // Change password: per-IP only (authenticated endpoint).
+    options.AddPolicy("auth_change_password_per_ip", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        IpPartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = authOptions.ChangePassword.PermitLimit,
+            Window = TimeSpan.FromSeconds(authOptions.ChangePassword.WindowSeconds),
+            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+            QueueLimit = 0,
+        }));
+
+    // Username availability: per-IP only.
+    options.AddPolicy("auth_username_available_per_ip", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        IpPartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = authOptions.UsernameAvailable.PermitLimit,
+            Window = TimeSpan.FromSeconds(authOptions.UsernameAvailable.WindowSeconds),
+            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+            QueueLimit = 0,
+        }));
+
+    // Refresh: per-IP only.
+    options.AddPolicy("auth_refresh_per_ip", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        IpPartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 50,
+            Window = TimeSpan.FromMinutes(1),
+            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+            QueueLimit = 0,
+        }));
 
     // Signup policies (configured via SignupOptions)
     var signupOptions = builder.Configuration.GetSection("Signup").Get<SignupOptions>() ?? new SignupOptions();
@@ -520,8 +569,8 @@ if (app.Environment.IsDevelopment())
 app.UseCors("AllowFrontend");
 
 app.UseRateLimiter();
-
-app.UseWebSockets();                       
+app.UseMiddleware<AuthRateLimitContextMiddleware>(); // extract IP/account for rate-limit partitioning
+app.UseWebSockets();                       // enable raw WebSocket support (Django Channels equivalent)
 app.UseMiddleware<ChatWebSocketMiddleware>(); // handles ws/chat/{slug}/?token=...
 
 app.UseAuthentication(); // must come before UseAuthorization

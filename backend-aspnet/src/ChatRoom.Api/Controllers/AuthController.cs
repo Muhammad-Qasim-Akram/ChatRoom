@@ -27,7 +27,7 @@ public class AuthController : ControllerBase
 
     [HttpPost("register")]
     [AllowAnonymous]
-    [EnableRateLimiting("auth_register")]
+    [EnableRateLimiting("auth_register_per_ip")]
     public async Task<IActionResult> Register([FromBody] RegisterRequest request, CancellationToken ct)
     {
         if (!_authOptions.LegacyRegistrationEnabled)
@@ -39,13 +39,13 @@ public class AuthController : ControllerBase
 
     [HttpPost("login")]
     [AllowAnonymous]
-    [EnableRateLimiting("auth_login")]
+    [EnableRateLimiting("auth_login_per_ip")]
     public async Task<ActionResult<TokenResponse>> Login([FromBody] LoginRequest request, CancellationToken ct)
         => Ok(await _auth.LoginAsync(request, GetClientIp(), GetUserAgent(), ct));
 
     [HttpPost("refresh")]
     [AllowAnonymous]
-    [EnableRateLimiting("auth_refresh")]
+    [EnableRateLimiting("auth_refresh_per_ip")]
     public async Task<ActionResult<TokenResponse>> Refresh([FromBody] RefreshRequest request, CancellationToken ct)
         => Ok(await _auth.RefreshAsync(request, GetClientIp(), GetUserAgent(), ct));
 
@@ -100,7 +100,7 @@ public class AuthController : ControllerBase
 
     [HttpPost("verify-email")]
     [AllowAnonymous]
-    [EnableRateLimiting("auth_verify_email")]
+    [EnableRateLimiting("auth_verify_email_per_ip")]
     public async Task<IActionResult> VerifyEmail([FromBody] VerifyEmailRequest request, CancellationToken ct)
     {
         if (!_authOptions.LegacyRegistrationEnabled)
@@ -112,7 +112,7 @@ public class AuthController : ControllerBase
 
     [HttpPost("resend-verification")]
     [AllowAnonymous]
-    [EnableRateLimiting("auth_resend_verification")]
+    [EnableRateLimiting("auth_resend_verification_per_ip")]
     public async Task<IActionResult> ResendVerification([FromBody] ResendVerificationRequest request, CancellationToken ct)
     {
         if (!_authOptions.LegacyRegistrationEnabled)
@@ -124,7 +124,7 @@ public class AuthController : ControllerBase
 
     [HttpPost("forgot-password")]
     [AllowAnonymous]
-    [EnableRateLimiting("auth_forgot_password")]
+    [EnableRateLimiting("auth_forgot_password_per_ip")]
     public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordRequest request, CancellationToken ct)
     {
         await _auth.ForgotPasswordAsync(request, GetClientIp(), ct);
@@ -134,7 +134,7 @@ public class AuthController : ControllerBase
 
     [HttpPost("reset-password")]
     [AllowAnonymous]
-    [EnableRateLimiting("auth_reset_password")]
+    [EnableRateLimiting("auth_reset_password_per_ip")]
     public async Task<IActionResult> ResetPassword([FromBody] ResetPasswordRequest request, CancellationToken ct)
     {
         await _auth.ResetPasswordAsync(request, ct);
@@ -143,7 +143,7 @@ public class AuthController : ControllerBase
 
     [HttpPost("change-password")]
     [Authorize]
-    [EnableRateLimiting("auth_change_password")]
+    [EnableRateLimiting("auth_change_password_per_ip")]
     public async Task<ActionResult<TokenResponse>> ChangePassword([FromBody] ChangePasswordRequest request, CancellationToken ct)
     {
         var userId = long.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
@@ -153,7 +153,7 @@ public class AuthController : ControllerBase
 
     [HttpGet("username-available")]
     [AllowAnonymous]
-    [EnableRateLimiting("auth_username_available")]
+    [EnableRateLimiting("auth_username_available_per_ip")]
     public async Task<ActionResult<UsernameAvailableResponse>> UsernameAvailable([FromQuery] string u, CancellationToken ct)
     {
         var result = await _auth.CheckUsernameAvailableAsync(u, ct);

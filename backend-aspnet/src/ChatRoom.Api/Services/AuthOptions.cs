@@ -17,6 +17,14 @@ public class AuthOptions
     public RateLimitPolicy ResetPassword { get; set; } = new() { PermitLimit = 5, WindowSeconds = 900 };
     public RateLimitPolicy UsernameAvailable { get; set; } = new() { PermitLimit = 30, WindowSeconds = 60 };
     public RateLimitPolicy ChangePassword { get; set; } = new() { PermitLimit = 5, WindowSeconds = 900 };
+
+    // Per-account failed login attempt threshold before temporary rejection.
+    // Resets on successful login. Set high to avoid trivial account lockout.
+    public int LoginAccountFailureThreshold { get; set; } = 5;
+
+    // Global emergency safety limit (shared across all clients per instance).
+    public int GlobalEmergencyPermitLimit { get; set; } = 1000;
+    public int GlobalEmergencyWindowSeconds { get; set; } = 60;
 }
 
 public class SignupOptions
