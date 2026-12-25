@@ -22,6 +22,9 @@ public class AuthOptions
     // Resets on successful login. Set high to avoid trivial account lockout.
     public int LoginAccountFailureThreshold { get; set; } = 5;
 
+    // Sliding window (seconds) for the per-account failure counter.
+    public int LoginAccountFailureWindowSeconds { get; set; } = 900;
+
     // Global emergency safety limit (shared across all clients per instance).
     public int GlobalEmergencyPermitLimit { get; set; } = 1000;
     public int GlobalEmergencyWindowSeconds { get; set; } = 60;

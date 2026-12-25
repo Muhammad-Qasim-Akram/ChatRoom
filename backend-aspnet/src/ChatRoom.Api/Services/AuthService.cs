@@ -48,7 +48,7 @@ public class AuthService : IAuthService
     private readonly PasswordResetOptions _passwordResetOptions;
     private readonly ILogger<AuthService> _logger;
     private readonly ITokenVersionCache _tokenVersionCache;
-    private readonly IMemoryCache _cache;
+    private readonly LoginFailureTracker _loginFailures;
 
     // Top 1000 common passwords (truncated for brevity - in production use full list)
     private static readonly HashSet<string> CommonPasswords = new(StringComparer.OrdinalIgnoreCase)
@@ -75,7 +75,7 @@ public class AuthService : IAuthService
         IOptions<PasswordResetOptions> passwordResetOptions,
         ILogger<AuthService> logger,
         ITokenVersionCache tokenVersionCache,
-        IMemoryCache cache)
+        LoginFailureTracker loginFailures)
     {
         _db = db;
         _hasher = hasher;
@@ -86,7 +86,7 @@ public class AuthService : IAuthService
         _passwordResetOptions = passwordResetOptions.Value;
         _logger = logger;
         _tokenVersionCache = tokenVersionCache;
-        _cache = cache;
+        _loginFailures = loginFailures;
     }
 
     public async Task<UserResponse> RegisterAsync(RegisterRequest request, string? clientIp, string? userAgent, CancellationToken ct)
@@ -175,31 +175,37 @@ public class AuthService : IAuthService
     {
         var normIdentifier = request.Username.Trim().ToLowerInvariant();
 
-        // Per-account failed-attempt protection: after N failed attempts, further
-        // attempts are rejected with 429. Successful login resets the counter, so
-        // legitimate users are never locked out by an attacker's failed attempts.
-        var failedKey = $"login:failed:{normIdentifier}";
-        var failedCount = _cache.TryGetValue(failedKey, out int existing) ? existing : 0;
-        if (failedCount >= _authOptions.LoginAccountFailureThreshold)
-        {
-            throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "rate_limited");
-        }
-
         // Try to find by username or email (case-insensitive)
         var user = await _db.Users.FirstOrDefaultAsync(u =>
             u.NormalizedUsername == normIdentifier || u.NormalizedEmail == normIdentifier, ct);
 
         // Same message SimpleJWT returns for bad credentials / inactive user.
-        if (user is null || !user.IsActive ||
-            _hasher.VerifyHashedPassword(user, user.Password, request.Password) == PasswordVerificationResult.Failed)
+        var passwordValid = user is not null && user.IsActive &&
+            _hasher.VerifyHashedPassword(user, user.Password, request.Password) != PasswordVerificationResult.Failed;
+
+        if (!passwordValid)
         {
-            failedCount++;
-            _cache.Set(failedKey, failedCount, TimeSpan.FromMinutes(15));
+            // Count failures only after authentication has failed. A successful
+            // password is never rejected because of previous failures.
+            var canonicalKey = user is null
+                ? $"identifier:{normIdentifier}"
+                : $"user:{user.Id}";
+
+            var failureWindowSeconds = Math.Max(1, _authOptions.LoginAccountFailureWindowSeconds);
+            var failedCount = _loginFailures.RecordFailure(
+                canonicalKey,
+                TimeSpan.FromSeconds(failureWindowSeconds));
+            if (failedCount > _authOptions.LoginAccountFailureThreshold)
+            {
+                throw new ApiErrorException(StatusCodes.Status429TooManyRequests, "rate_limited");
+            }
+
             throw new UnauthorizedException("No active account found with the given credentials");
         }
 
-        // Success: reset failed attempt counter
-        _cache.Remove(failedKey);
+        // Success: reset failed attempt counter for this canonical account.
+        var successKey = $"user:{user!.Id}";
+        _loginFailures.Reset(successKey);
 
         // Upgrade legacy Django hashes to the new format on successful login.
         if (_hasher is DjangoPasswordHasher dh && dh.NeedsRehash(user.Password))

@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
@@ -153,8 +154,18 @@ builder.Services.AddRateLimiter(options =>
     // HttpContext.Items["RateLimit:Account"], populated by AuthRateLimitContextMiddleware
     // (registered in the pipeline before UseRateLimiter).
 
-    string IpPartitionKey(HttpContext ctx) =>
-        ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+    string IpPartitionKey(HttpContext ctx) => NormalizeClientIp(ctx.Connection.RemoteIpAddress);
+
+    static string NormalizeClientIp(IPAddress? ip)
+    {
+        if (ip is null)
+            return "unknown";
+
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+
+        return ip.ToString().ToLowerInvariant();
+    }
 
     string AccountPartitionKey(HttpContext ctx) =>
         ctx.Items.TryGetValue("RateLimit:Account", out var account) && account is string acct && !string.IsNullOrWhiteSpace(acct)
@@ -264,27 +275,30 @@ builder.Services.AddRateLimiter(options =>
 
     // Signup policies (configured via SignupOptions)
     var signupOptions = builder.Configuration.GetSection("Signup").Get<SignupOptions>() ?? new SignupOptions();
-    options.AddFixedWindowLimiter("signup_start", o =>
-    {
-        o.PermitLimit = signupOptions.MaxRequestsPerIpPerDay;
-        o.Window = TimeSpan.FromHours(24);
-        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
-        o.QueueLimit = 0;
-    });
-    options.AddFixedWindowLimiter("signup_validate", o =>
-    {
-        o.PermitLimit = 30;
-        o.Window = TimeSpan.FromMinutes(1);
-        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
-        o.QueueLimit = 0;
-    });
-    options.AddFixedWindowLimiter("signup_complete", o =>
-    {
-        o.PermitLimit = 10;
-        o.Window = TimeSpan.FromMinutes(1);
-        o.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
-        o.QueueLimit = 0;
-    });
+    options.AddPolicy("signup_start", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        IpPartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = signupOptions.MaxRequestsPerIpPerDay,
+            Window = TimeSpan.FromHours(24),
+            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+            QueueLimit = 0,
+        }));
+    options.AddPolicy("signup_validate", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        IpPartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 30,
+            Window = TimeSpan.FromMinutes(1),
+            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+            QueueLimit = 0,
+        }));
+    options.AddPolicy("signup_complete", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        IpPartitionKey(ctx), _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 10,
+            Window = TimeSpan.FromMinutes(1),
+            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+            QueueLimit = 0,
+        }));
 
     // Room endpoints (per-user partitions, configured via RoomsOptions).
     var roomsOptions = builder.Configuration.GetSection("Rooms").Get<RoomsOptions>() ?? new RoomsOptions();
@@ -398,6 +412,7 @@ builder.Services.AddAuthorization();
 builder.Services.AddSingleton<IPasswordHasher<User>, DjangoPasswordHasher>(); // Django-compatible hashing
 builder.Services.AddScoped<ITokenService, TokenService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddSingleton<LoginFailureTracker>();
 
 // Token version cache for access token revocation (Fix 4)
 builder.Services.AddMemoryCache();
@@ -568,8 +583,8 @@ if (app.Environment.IsDevelopment())
 
 app.UseCors("AllowFrontend");
 
-app.UseRateLimiter();
 app.UseMiddleware<AuthRateLimitContextMiddleware>(); // extract IP/account for rate-limit partitioning
+app.UseRateLimiter();
 app.UseWebSockets();                       // enable raw WebSocket support (Django Channels equivalent)
 app.UseMiddleware<ChatWebSocketMiddleware>(); // handles ws/chat/{slug}/?token=...
 

@@ -15,12 +15,12 @@ public sealed class AuthRateLimitContextMiddleware
 
     public async Task InvokeAsync(HttpContext context)
     {
-        var path = context.Request.Path;
+        var path = context.Request.Path.Value ?? string.Empty;
 
         if (context.Request.Method == HttpMethods.Post &&
-            (path.StartsWithSegments("/api/auth/login", StringComparison.OrdinalIgnoreCase) ||
-             path.StartsWithSegments("/api/auth/signup/complete", StringComparison.OrdinalIgnoreCase) ||
-             path.StartsWithSegments("/api/auth/register/", StringComparison.OrdinalIgnoreCase)))
+            (path.Equals("/api/auth/login", StringComparison.OrdinalIgnoreCase) ||
+             path.Equals("/api/auth/signup/complete", StringComparison.OrdinalIgnoreCase) ||
+             path.Equals("/api/auth/register", StringComparison.OrdinalIgnoreCase)))
         {
             context.Request.EnableBuffering();
             using var reader = new StreamReader(context.Request.Body, leaveOpen: true);
