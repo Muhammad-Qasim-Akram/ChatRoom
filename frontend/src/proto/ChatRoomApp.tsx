@@ -2124,7 +2124,7 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
         addedCount={memberAddedCount}
         busy={addingMember}
         onInput={setAddMemberInput}
-        onSubmit={() => void handleAddMembers(addMemberInput)}
+        onSubmit={(names) => void handleAddMembers(names.join(", "))}
         onClose={closeAddMembers}
       />
 

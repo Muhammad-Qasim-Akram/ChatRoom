@@ -13,7 +13,7 @@ export interface AddMembersDialogProps {
   addedCount: number;
   busy: boolean;
   onInput: (value: string) => void;
-  onSubmit: () => void;
+  onSubmit: (usernames: string[]) => void;
   onClose: () => void;
 }
 
@@ -109,10 +109,26 @@ export default function AddMembersDialog({
     onInput(next.join(", "));
   }
 
+  function submitList(): string[] {
+    const pending = text.trim();
+    const validPending = pending && VALID.test(clean(pending)) ? [clean(pending)] : [];
+    const all = [...chips, ...validPending];
+    return all.filter((u, i) => all.indexOf(u) === i);
+  }
+
+  function submit() {
+    if (busy) return;
+    const full = submitList();
+    if (!full.length) return;
+    setText("");
+    onInput(full.join(", "));
+    onSubmit(full);
+  }
+
   function onFieldKeyDown(e: KeyboardEvent<HTMLInputElement>) {
     if (e.key === "Escape") { e.stopPropagation(); onClose(); return; }
     if ((e.key === "Enter" || e.key === "," || e.key === " ") && text.trim()) { e.preventDefault(); commit(text); }
-    else if (e.key === "Enter" && !text.trim() && chips.length) { e.preventDefault(); onSubmit(); }
+    else if (e.key === "Enter" && !text.trim() && chips.length) { e.preventDefault(); submit(); }
     else if (e.key === "Backspace" && !text && chips.length) { e.preventDefault(); setChips((c) => c.slice(0, -1)); }
   }
 
@@ -200,7 +216,7 @@ export default function AddMembersDialog({
           <button type="button" id="panelAddMemberCancel" className="am-pill am-soft" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" id="panelAddMemberConfirm" className="am-pill am-go" disabled={!n || busy} onClick={onSubmit}>
+          <button type="button" id="panelAddMemberConfirm" className="am-pill am-go" disabled={!n || busy} onClick={submit}>
             {busy ? "Adding…" : n > 1 ? `Add ${n} people` : "Add"}
           </button>
         </div>
