@@ -154,7 +154,7 @@ h1,h2,h3,.d{font-family:'Bricolage Grotesque',Figtree,sans-serif}
 .cr-i{width:16px;height:16px;flex:none}
 
 /* Robot action tray: three buttons floating just under the robot bubble */
-.acticon-tray{position:absolute;bottom:-22px;right:2px;display:flex;align-items:center;gap:1px;opacity:1;pointer-events:auto;z-index:3}
+.acticon-tray{position:absolute;bottom:-22px;right:0;display:flex;align-items:center;gap:0;opacity:1;pointer-events:auto;z-index:3}
 .acticon-tray .acticon{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:13px;background:none;border:none;color:var(--mu);cursor:pointer}
 .acticon-tray .acticon:hover{background:color-mix(in srgb,var(--acc) 18%,transparent);color:var(--tx)}
 

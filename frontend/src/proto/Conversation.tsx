@@ -2442,7 +2442,6 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
               >
                 {isAssistantUsername(m.sender_username) ? 'Robot' : m.sender_username}
               </button>
-              {simpleText ? <span className="tt-inline">{bubbleTime}</span> : null}
             </span>
           </div>
         ) : null}
