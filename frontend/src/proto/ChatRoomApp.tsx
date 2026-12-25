@@ -50,14 +50,13 @@ import {
 import { uploadFile } from '../api/files';
 import { Avatar, hueFor, initials, useResolvedAvatar } from './Avatar';
 import { LogoMark, Wordmark } from './Brand';
-import AddMembersDialog, { UserPlusIcon } from './AddMembersDialog';
+import AddMembers, { UserPlusIcon } from './AddMembers';
 import UserProfile from './UserProfile';
 import RoomSettings from './RoomSettings';
 import { parseUtc } from '../utils/time';
 import Conversation from './Conversation';
 import { LiveCallStage, RingingGrid } from './CallGrid';
 import type {
-  AddMemberSkipDto,
   CallDto,
   CallTokenResponse,
   CallType,
@@ -83,6 +82,18 @@ const REPORT_REASONS: { value: string; label: string }[] = [
   { value: 'impersonation', label: 'Impersonation' },
   { value: 'other', label: 'Other' },
 ];
+
+function addMemberReasonMessage(reason: string): string {
+  switch (reason) {
+    case "not_found": return "No user with that username.";
+    case "already_member": return "Already a member of this room.";
+    case "self": return "You can't add yourself.";
+    case "blocked": return "You blocked this user, so they can't be added.";
+    case "privacy": return "This user doesn't allow being added to groups.";
+    case "duplicate": return "That username was submitted more than once.";
+    default: return "This user could not be added.";
+  }
+}
 
 function addMemberErrorMessage(err: unknown): string {
   const parsed = parseApiError(err, 'Could not add members.');
@@ -237,11 +248,6 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
   const [roomDescDraft, setRoomDescDraft] = useState('');
   const [roomBusy, setRoomBusy] = useState(false);
   const [roomSaveError, setRoomSaveError] = useState('');
-  const [addMemberInput, setAddMemberInput] = useState('');
-  const [addingMember, setAddingMember] = useState(false);
-  const [memberError, setMemberError] = useState('');
-  const [memberIssues, setMemberIssues] = useState<AddMemberSkipDto[]>([]);
-  const [memberAddedCount, setMemberAddedCount] = useState(0);
   const toastTimer = useRef<number | undefined>(undefined);
   const startedAtRef = useRef<number>(0);
   const secondsRef = useRef(0);
@@ -668,64 +674,35 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
     }
   }, []);
 
-  async function handleAddMembers(raw: string): Promise<boolean> {
-    if (!selectedSlug || !isOwner) return false;
-    const names = raw.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
-    if (names.length === 0) return false;
-    setAddingMember(true);
-    setMemberError('');
-    setMemberIssues([]);
-    setMemberAddedCount(0);
+  const handleAddMembers = useCallback(async (usernames: string[]) => {
+    if (!selectedSlug || !isOwner) {
+      return { failed: usernames.map((u) => ({ username: u, reason: "Only the room creator can add members." })) };
+    }
     try {
-      const res = await addMembers(selectedSlug, names);
+      const res = await addMembers(selectedSlug, usernames);
       const added = res.data.added ?? [];
       const skipped = res.data.skipped ?? [];
       await refreshMembers(selectedSlug);
-
       if (skipped.length === 0) {
         if (added.length === 0) {
-          setAddMemberInput('');
-          setMemberError('No members were added.');
-          return false;
+          return { failed: usernames.map((u) => ({ username: u, reason: "No members were added." })) };
         }
-        setAddMemberInput('');
-        setMemberError('');
-        setMemberIssues([]);
-        setMemberAddedCount(0);
-        setAddMemberOpen(false);
         toast(`Added ${added.length === 1 ? added[0] : `${added.length} people`}`);
-        return true;
+        return { failed: [] };
       }
-
-      setMemberIssues(skipped);
-      setMemberAddedCount(added.length);
-      if (added.length > 0) setAddMemberInput('');
-      return false;
+      return { failed: skipped.map((s) => ({ username: s.username, reason: addMemberReasonMessage(s.reason) })) };
     } catch (err) {
-      setMemberIssues([]);
-      setMemberAddedCount(0);
-      setMemberError(addMemberErrorMessage(err));
-      return false;
-    } finally {
-      setAddingMember(false);
+      toast(addMemberErrorMessage(err));
+      throw err;
     }
-  }
+  }, [selectedSlug, isOwner, refreshMembers, toast]);
 
-  function closeAddMembers() {
-    setAddMemberOpen(false);
-    setAddMemberInput('');
-    setMemberError('');
-    setMemberIssues([]);
-    setMemberAddedCount(0);
-  }
-
-  function openAddMembers() {
-    setAddMemberInput('');
-    setMemberError('');
-    setMemberIssues([]);
-    setMemberAddedCount(0);
+  const openAddMembers = useCallback(() => {
     setAddMemberOpen(true);
-  }
+    if (selectedSlug) void refreshMembers(selectedSlug);
+  }, [selectedSlug, refreshMembers]);
+
+  const closeAddMembers = useCallback(() => setAddMemberOpen(false), []);
 
   useEffect(() => {
     if (tab !== 'disc') return;
@@ -2116,17 +2093,15 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
         />
       ) : null}
 
-      <AddMembersDialog
-        open={addMemberOpen}
-        input={addMemberInput}
-        error={memberError}
-        issues={memberIssues}
-        addedCount={memberAddedCount}
-        busy={addingMember}
-        onInput={setAddMemberInput}
-        onSubmit={(names) => void handleAddMembers(names.join(", "))}
-        onClose={closeAddMembers}
-      />
+      {addMemberOpen && selectedSlug ? (
+        <AddMembers
+          roomName={roomDetail?.name ?? selectedRoom?.name ?? ''}
+          suggestions={contacts.map((c) => ({ username: c.username, name: c.display_name, photoUrl: c.avatar_url }))}
+          existing={members.map((m) => m.username)}
+          onAdd={handleAddMembers}
+          onClose={closeAddMembers}
+        />
+      ) : null}
 
       <dialog
         ref={reportRef}

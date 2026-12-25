@@ -8,7 +8,7 @@ import { parseUtc } from '../utils/time';
 import { emojiOnlyGraphemes, splitEmojiRuns } from '../utils/emoji';
 import type { AttachmentDto, MessageDto } from '../types';
 import { Avatar } from './Avatar';
-import { ASSISTANT_LABEL, isAssistantUsername, onlineBadge } from './assistantIdentity';
+import { isAssistantUsername, onlineBadge } from './assistantIdentity';
 import { MarkdownBody, toPlainText } from './AiMessage';
 
 interface VMAttachment extends AttachmentDto {
@@ -2437,10 +2437,10 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
               <button
                 type="button"
                 className="senderbtn"
-                aria-label={`View ${isAssistantUsername(m.sender_username) ? 'Robot, AI assistant' : m.sender_username} profile`}
+                aria-label={`View ${isAssistantUsername(m.sender_username) ? 'Robot' : m.sender_username} profile`}
                 onClick={() => onProfileClick?.(m.sender_username)}
               >
-                {isAssistantUsername(m.sender_username) ? `Robot · ${ASSISTANT_LABEL}` : m.sender_username}
+                {isAssistantUsername(m.sender_username) ? 'Robot' : m.sender_username}
               </button>
               {simpleText ? <span className="tt-inline">{bubbleTime}</span> : null}
             </span>
