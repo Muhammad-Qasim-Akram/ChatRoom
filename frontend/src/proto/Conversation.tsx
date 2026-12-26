@@ -2698,23 +2698,23 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                         {canCompressMime(u.mime) ? (
                           <button
                             type="button"
-                            className="ctxitem"
-                            role="menuitem"
+                            className="btn"
+                            style={{ padding: '8px 14px' }}
                             onClick={() => void chooseOriginal(u.key)}
                           >
-                            Send original
+                            Original
                           </button>
                         ) : null}
-<button
-  type="button"
-  className="btn g"
-  style={{ padding: '8px 14px' }}
-  onClick={() => cancelChoice(u.key)}
->
-  Cancel
-</button>
-</div>
-) : null}
+                        <button
+                          type="button"
+                          className="btn g"
+                          style={{ padding: '8px 14px' }}
+                          onClick={() => cancelChoice(u.key)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : null}
 </div>
                   {u.done || u.failed ? (
                     <button
