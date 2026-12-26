@@ -1724,9 +1724,10 @@ export default function ChatRoomApp({ entering = false }: { entering?: boolean }
           onReadUpTo={onReadUpTo}
           onProfileClick={(u) => openProfile(u)}
           autoDownloadMedia={userSettings?.auto_download_media !== false}
-          blockedUsers={blockedUsers}
-          peerUsername={isDirect && headerPeer ? headerPeer.username : null}
-        />
+           blockedUsers={blockedUsers}
+           peerUsername={isDirect && headerPeer ? headerPeer.username : null}
+           members={members}
+         />
       </section>
 
       <aside id="right" className={`pane${rightOpen ? ' o' : ''}`} aria-label="Members and calls">

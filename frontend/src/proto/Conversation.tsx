@@ -6,8 +6,8 @@ import { isWsTicketAuthenticationFailure, requestWsTicket } from '../api/wsTicke
 import { compressImage, compressVideo, fetchDownloadBlob, getDownloadUrl, getThumbnailUrl, saveBlobAs, saveBlobWithPicker, uploadFile } from '../api/files';
 import { parseUtc } from '../utils/time';
 import { emojiOnlyGraphemes, splitEmojiRuns } from '../utils/emoji';
-import type { AttachmentDto, MessageDto } from '../types';
 import { Avatar } from './Avatar';
+import type { AttachmentDto, MessageDto, RoomMemberDto } from '../types';
 import { isAssistantUsername, onlineBadge } from './assistantIdentity';
 import { MarkdownBody, toPlainText } from './AiMessage';
 
@@ -139,6 +139,7 @@ interface ConversationProps {
   autoDownloadMedia?: boolean;
   blockedUsers?: string[];
   peerUsername?: string | null;
+  members?: RoomMemberDto[];
 }
 
 function fmtTime(ts: string): string {
@@ -973,11 +974,12 @@ function TranslateButton({ tr, onOpen }: { tr: TranslationVM | undefined; onOpen
   );
 }
 
-export default function Conversation({ slug, roomId, roomName, meUsername, onToast, onReadUpTo, onProfileClick, autoDownloadMedia = true, blockedUsers = [], peerUsername = null }: ConversationProps) {
+export default function Conversation({ slug, roomId, roomName, meUsername, onToast, onReadUpTo, onProfileClick, autoDownloadMedia = true, blockedUsers = [], peerUsername = null, members = [] }: ConversationProps) {
   const [remoteBlocked, setRemoteBlocked] = useState(false);
   const [messages, setMessages] = useState<VM[]>([]);
   const [loading, setLoading] = useState(true);
   const [input, setInput] = useState('');
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [uploads, setUploads] = useState<UploadVM[]>([]);
   const [pending, setPending] = useState<{ upload_id: number; name: string; mime: string; kind: 'file' | 'image' }[]>([]);
   const [recording, setRecording] = useState(false);
@@ -1412,6 +1414,12 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
 
   const handleInput = (value: string) => {
     setInput(value);
+    // detect @mention query
+    const ta = taRef.current;
+    const pos = ta?.selectionStart ?? value.length;
+    const before = value.slice(0, pos);
+    const m = before.match(/@(\w*)$/);
+    setMentionQuery(m ? m[1] : null);
     if (!slug) return;
     const now = Date.now();
     if (value.trim() && now - typingSentRef.current.at > 2000) {
@@ -2795,6 +2803,33 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
                 </div>
               ) : null}
             </div>
+            <div style={{ position: 'relative', flex: 1, minWidth: 0 }}>
+            {mentionQuery !== null ? (
+              <div className="mentdrop" style={{ position: 'absolute', bottom: '100%', left: 0, background: 'var(--card)', border: '1px solid var(--ln)', borderRadius: 8, maxHeight: 180, overflow: 'auto', zIndex: 10, width: 220 }}>
+                {members.length === 0 ? <div className="mu" style={{ padding: 8 }}>No members</div> : null}
+                {members
+                  .filter((m) => m.username.toLowerCase().includes((mentionQuery || '').toLowerCase()))
+                  .slice(0, 8)
+                  .map((m) => (
+                    <button key={m.username} type="button" className="ctxitem" onClick={() => {
+                      const ta = taRef.current;
+                      const pos = ta?.selectionStart ?? input.length;
+                      const before = input.slice(0, pos);
+                      const after = input.slice(pos);
+                      const replaced = before.replace(/@\w*$/, `@${m.username} `) + after;
+                      handleInput(replaced);
+                      setMentionQuery(null);
+                      requestAnimationFrame(() => { ta?.focus(); });
+                    }}>
+                      <Avatar name={m.display_name || m.username} imageUrl={m.avatar_url} />
+                      <span style={{ display:'flex', flexDirection:'column' }}>
+                        <b style={{ fontSize:13 }}>{m.display_name || m.username}</b>
+                        <small style={{ fontSize:11, opacity:0.7 }}>@{m.username}</small>
+                      </span>
+                    </button>
+                  ))}
+              </div>
+            ) : null}
             <textarea
               id="inp"
               ref={taRef}
@@ -2804,19 +2839,20 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
               rows={1}
               value={input}
               readOnly={contactBlocked}
-              onChange={(e) => {
-                if (contactBlocked) return;
-                handleInput(e.target.value);
-                growTextarea(e.currentTarget);
-              }}
-              onKeyDown={(e) => {
-                if (contactBlocked) return;
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  e.currentTarget.form?.requestSubmit();
-                }
-              }}
-            />
+               onChange={(e) => {
+                 if (contactBlocked) return;
+                 handleInput(e.target.value);
+                 growTextarea(e.currentTarget);
+               }}
+               onKeyDown={(e) => {
+                 if (contactBlocked) return;
+                 if (e.key === 'Enter' && !e.shiftKey) {
+                   e.preventDefault();
+                   e.currentTarget.form?.requestSubmit();
+                 }
+               }}
+             />
+             </div>
             <button
               type="button"
               className="ib"

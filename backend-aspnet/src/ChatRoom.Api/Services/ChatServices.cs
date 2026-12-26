@@ -591,6 +591,9 @@ public class RoomsService : IRoomsService
         var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct)
             ?? throw new UnauthorizedException("User not found");
 
+        if (user.NormalizedUsername == "ROBOT")
+            return null; // Robot is a personal assistant and cannot join rooms as a member.
+
         var alreadyMember = await _db.Rooms.AsNoTracking()
             .AnyAsync(r => r.Id == room.Id && r.RoomMembers.Any(u => u.UserId == userId), ct);
         if (!alreadyMember)
@@ -672,6 +675,11 @@ public class RoomsService : IRoomsService
                 if (blockedWithCreator.Contains(user.Id))
                 {
                     skipped.Add(new AddMemberSkipDto { Username = name, Reason = "blocked" });
+                    continue;
+                }
+                if (user.NormalizedUsername == "ROBOT")
+                {
+                    skipped.Add(new AddMemberSkipDto { Username = name, Reason = "robot" });
                     continue;
                 }
                 if (!await _privacy.CanAddToGroupAsync(userId, user.Id, ct))
