@@ -276,7 +276,7 @@ export function UserRealtimeProvider({ children }: { children: React.ReactNode }
             const frame = decodeFrame(value);
             setFrames((framesCurrent) => appendFrame(framesCurrent, frame));
           } catch (error) {
-            if (process.env.NODE_ENV !== 'production') {
+            if (import.meta.env.DEV) {
               console.error('Could not decode user WebSocket frame.', error);
             }
           }

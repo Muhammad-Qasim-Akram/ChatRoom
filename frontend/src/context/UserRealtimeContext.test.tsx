@@ -1,5 +1,5 @@
 import React, { act } from 'react';
-import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, Root } from 'react-dom/client';
 import { UserRealtimeProvider } from './UserRealtimeContext';
 import * as AuthContextModule from './AuthContext';
@@ -75,24 +75,24 @@ describe('UserRealtimeProvider authentication lifecycle', () => {
   let root: Root;
 
   beforeEach(async () => {
-    mockedUseAuth = jest.spyOn(AuthContextModule, 'useAuth');
-    mockedTokenStore = jest.spyOn(tokenStore, 'getAccess');
-    mockedRefresh = jest.spyOn(SessionModule, 'refreshAccessToken');
-    mockedTicket = jest.spyOn(WsTicketModule, 'requestWsTicket');
+    mockedUseAuth = vi.spyOn(AuthContextModule, 'useAuth');
+    mockedTokenStore = vi.spyOn(tokenStore, 'getAccess');
+    mockedRefresh = vi.spyOn(SessionModule, 'refreshAccessToken');
+    mockedTicket = vi.spyOn(WsTicketModule, 'requestWsTicket');
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     Object.defineProperty(window, 'crypto', {
       configurable: true,
       value: { randomUUID: () => 'test-client-id' },
     });
     Object.defineProperty(globalThis, 'WebSocket', { configurable: true, value: MockWebSocket });
-    jest.useFakeTimers();
-    jest.spyOn(Math, 'random').mockReturnValue(0.5);
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
     sockets.length = 0;
     mockedUseAuth.mockReturnValue({
       user: { id: 17 } as ReturnType<typeof AuthContextModule.useAuth>['user'],
       accessToken: 'initial-access',
-      login: jest.fn(), logout: jest.fn(), logoutError: null, loading: false,
-      sessionExpired: false, clearSession: jest.fn(),
+      login: vi.fn(), logout: vi.fn(), logoutError: null, loading: false,
+      sessionExpired: false, clearSession: vi.fn(),
     });
     mockedTokenStore.mockReturnValue('initial-access');
     mockedRefresh.mockResolvedValue('refreshed-access');
@@ -107,8 +107,8 @@ describe('UserRealtimeProvider authentication lifecycle', () => {
   afterEach(async () => {
     await act(async () => { root.unmount(); });
     host.remove();
-    jest.restoreAllMocks();
-    jest.useRealTimers();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it('opens an authenticated socket with a ticket', () => {
@@ -146,7 +146,7 @@ describe('UserRealtimeProvider authentication lifecycle', () => {
     const socket = sockets[0];
     act(() => { socket.open(); socket.message({ type: 'reauth_failed' }); });
     expect(socket.readyState).toBe(WebSocket.CLOSED);
-    act(() => { jest.advanceTimersByTime(60000); });
+    act(() => { vi.advanceTimersByTime(60000); });
     expect(sockets).toHaveLength(1);
   });
 
@@ -154,7 +154,7 @@ describe('UserRealtimeProvider authentication lifecycle', () => {
     const socket = sockets[0];
     act(() => socket.open());
     act(() => socket.disconnect());
-    await act(async () => { jest.advanceTimersByTime(1000); await Promise.resolve(); });
+    await act(async () => { vi.advanceTimersByTime(1000); await Promise.resolve(); });
     expect(sockets).toHaveLength(2);
     expect(mockedTicket).toHaveBeenCalledTimes(2);
     expect(sockets[1].readyState).toBe(WebSocket.CONNECTING);
@@ -174,11 +174,11 @@ describe('UserRealtimeProvider authentication lifecycle', () => {
     await act(async () => { root.render(<UserRealtimeProvider><span>ready</span></UserRealtimeProvider>); });
     await act(async () => { await Promise.resolve(); });
     expect(mockedTicket).toHaveBeenCalledTimes(1);
-    await act(async () => { jest.advanceTimersByTime(1000); await Promise.resolve(); });
+    await act(async () => { vi.advanceTimersByTime(1000); await Promise.resolve(); });
     expect(mockedTicket).toHaveBeenCalledTimes(2);
-    await act(async () => { jest.advanceTimersByTime(1999); await Promise.resolve(); });
+    await act(async () => { vi.advanceTimersByTime(1999); await Promise.resolve(); });
     expect(mockedTicket).toHaveBeenCalledTimes(2);
-    await act(async () => { jest.advanceTimersByTime(1); await Promise.resolve(); });
+    await act(async () => { vi.advanceTimersByTime(1); await Promise.resolve(); });
     expect(mockedTicket).toHaveBeenCalledTimes(3);
     expect(sockets).toHaveLength(1);
   });
