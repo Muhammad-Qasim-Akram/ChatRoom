@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { refreshAccessToken } from '../auth/session';
 import { tokenStore } from '../auth/tokenStore';
+import { WS_BASE } from '../env';
 import { deleteMessage, getMessages, getRoom, markRead, translateMessage } from '../api/chat';
 import { isWsTicketAuthenticationFailure, requestWsTicket } from '../api/wsTicket';
 import { compressImage, compressVideo, fetchDownloadBlob, getDownloadUrl, getThumbnailUrl, saveBlobAs, saveBlobWithPicker, uploadFile } from '../api/files';
@@ -1132,7 +1133,7 @@ export default function Conversation({ slug, roomId, roomName, meUsername, onToa
           resolveConnection(false);
           return;
         }
-        const wsUrl = process.env.REACT_APP_WS_URL || 'ws://localhost:5086';
+        const wsUrl = WS_BASE;
         const ws = new WebSocket(`${wsUrl}/ws/chat/${slug}/?ticket=${encodeURIComponent(ticket)}`);
         wsRef.current = ws;
         ws.onopen = () => {

@@ -2,7 +2,9 @@ import axios from 'axios';
 import { tokenStore } from './tokenStore';
 import type { TokenResponse } from '../types';
 
-export const API_BASE = process.env.REACT_APP_API_URL || 'http://localhost:5086/api';
+import { API_BASE } from '../env';
+
+export { API_BASE };
 
 // Plain client with no interceptors, so refreshing can never recurse.
 const bare = axios.create({ baseURL: API_BASE });

@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 import { useAuth } from './AuthContext';
 import { tokenStore } from '../auth/tokenStore';
 import { refreshAccessToken } from '../auth/session';
+import { WS_BASE } from '../env';
 import { isWsTicketAuthenticationFailure, requestWsTicket } from '../api/wsTicket';
 import { assertNever } from '../types';
 import type { CallStatus, CallType, UserServerFrame } from '../types';
@@ -231,7 +232,7 @@ export function UserRealtimeProvider({ children }: { children: React.ReactNode }
       try {
         const ticket = await requestWsTicket('user', { clientId });
         if (disposed) return;
-        const wsUrl = process.env.REACT_APP_WS_URL || 'ws://localhost:5086';
+        const wsUrl = WS_BASE;
         const current = new WebSocket(
           `${wsUrl}/ws/user/?ticket=${encodeURIComponent(ticket)}&client_id=${encodeURIComponent(clientId)}`
         );
