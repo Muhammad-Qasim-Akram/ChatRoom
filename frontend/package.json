@@ -15,7 +15,7 @@
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "react-markdown": "^10.1.0",
-    "react-router-dom": "^6.30.6",
+    "react-router-dom": "^7.18.8",
     "remark-gfm": "^4.0.1"
   },
   "scripts": {
@@ -47,8 +47,8 @@
     "eslint": "8.57.1",
     "jsdom": "24.1.0",
     "typescript": "5.9.3",
-    "vite": "5.4.11",
-    "vitest": "2.1.8"
+    "vite": "6.4.6",
+    "vitest": "5.1.2"
   },
   "overrides": {
     "cross-spawn": "7.1.2",
@@ -74,3 +74,6 @@
     }
   }
 }
+
+
+

@@ -1,12 +1,8 @@
 // Production environment validation.
 // Values are read at module load so a production build fails fast when a
 // required URL is missing or insecure. Development keeps localhost fallbacks.
-// In non-Vite environments (e.g. Jest/jsdom) import.meta.env is absent, so
-// development fallback behavior is used; production validation only runs
-// when Vite provides import.meta.env.
 
-const rawEnv = (import.meta as { env?: Record<string, unknown> }).env ?? {};
-const isProduction = rawEnv.PROD === true;
+const isProduction = import.meta.env.PROD === true;
 
 function assertProductionUrl(name: string, value: string | undefined, expectedProtocol: string): string {
   if (!value) {
@@ -33,7 +29,7 @@ function assertProductionUrl(name: string, value: string | undefined, expectedPr
 }
 
 export const API_BASE = (() => {
-  const url = rawEnv.VITE_APP_API_URL as string | undefined;
+  const url = import.meta.env.VITE_APP_API_URL;
   if (isProduction) {
     const resolved = assertProductionUrl('VITE_APP_API_URL', url, 'https');
     return resolved.endsWith('/') ? resolved : resolved + '/';
@@ -42,7 +38,7 @@ export const API_BASE = (() => {
 })();
 
 export const WS_BASE = (() => {
-  const url = rawEnv.VITE_APP_WS_URL as string | undefined;
+  const url = import.meta.env.VITE_APP_WS_URL;
   if (isProduction) {
     return assertProductionUrl('VITE_APP_WS_URL', url, 'wss');
   }
