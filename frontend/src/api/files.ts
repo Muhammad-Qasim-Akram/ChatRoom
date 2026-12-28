@@ -76,9 +76,11 @@ export async function compressImage(file: File): Promise<CompressResult> {
   return { file: out, changed: true, origSize: file.size, finalSize: out.size };
 }
 
-// WASM ffmpeg core (single-thread) is fetched from the CDN at runtime so the
-// app bundle stays small; compression degrades to "keep original" on failure.
-const FFMPEG_CORE_BASE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm';
+// WASM ffmpeg core assets are bundled by Vite from the local @ffmpeg/core
+// package instead of being fetched from jsDelivr at runtime. Compression
+// degrades to "keep original" on failure.
+import ffmpegCoreJsUrl from '@ffmpeg/core?url';
+import ffmpegCoreWasmUrl from '@ffmpeg/core/wasm?url';
 const VIDEO_COMPRESS_MAX_BYTES = 300 * 1024 * 1024;
 
 interface FFmpegClient {
@@ -96,15 +98,13 @@ let ffmpegClientPromise: Promise<FFmpegClient> | null = null;
 function loadFFmpeg(): Promise<FFmpegClient> {
   if (!ffmpegClientPromise) {
     ffmpegClientPromise = (async () => {
-      const [ffmpegMod, utilMod] = await Promise.all([
+      const [ffmpegMod] = await Promise.all([
         import('@ffmpeg/ffmpeg'),
-        import('@ffmpeg/util'),
       ]);
       const client = new ffmpegMod.FFmpeg() as unknown as FFmpegClient;
       await client.load({
-        coreURL: await utilMod.toBlobURL(`${FFMPEG_CORE_BASE}/ffmpeg-core.js`, 'text/javascript'),
-        wasmURL: await utilMod.toBlobURL(`${FFMPEG_CORE_BASE}/ffmpeg-core.wasm`, 'application/wasm'),
-        workerURL: await utilMod.toBlobURL(`${FFMPEG_CORE_BASE}/ffmpeg-core.worker.js`, 'text/javascript'),
+        coreURL: ffmpegCoreJsUrl,
+        wasmURL: ffmpegCoreWasmUrl,
       });
       return client;
     })();

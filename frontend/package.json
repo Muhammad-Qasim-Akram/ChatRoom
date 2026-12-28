@@ -5,6 +5,7 @@
   "type": "module",
   "dependencies": {
     "@ffmpeg/ffmpeg": "^0.12.15",
+    "@ffmpeg/core": "0.12.6",
     "@ffmpeg/util": "^0.12.2",
     "@livekit/components-react": "2.9.26",
     "axios": "^1.23.0",
