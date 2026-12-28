@@ -56,7 +56,7 @@ Docker healthcheck uses `/health/live`.
 
 ## Startup and shutdown
 
-- Start: apply migrations, seed, run `dotnet ChatRoom.Api.dll`.
+- Start: run `dotnet ChatRoom.Api.dll` against the already-migrated and seeded database. The API does **not** apply migrations at startup; it refuses to start if schema migrations are pending (see Migration procedure).
 - Shutdown: stop process; in-flight requests drain via ASP.NET.
 
 ## Single-instance limitations

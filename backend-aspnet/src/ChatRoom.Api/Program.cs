@@ -101,12 +101,7 @@ builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connect
 
 // JWT settings (Jwt section). SigningKey is a secret -> user-secrets / env.
 var jwt = builder.Configuration.GetSection("Jwt").Get<JwtOptions>() ?? new JwtOptions();
-if (string.IsNullOrWhiteSpace(jwt.SigningKey))
-{
-    throw new InvalidOperationException(
-        "Jwt:SigningKey is not configured. Set it via 'dotnet user-secrets set \"Jwt:SigningKey\" \"<32+ char secret>\"' " +
-        "or the environment variable Jwt__SigningKey.");
-}
+ProductionConfigValidator.ValidateJwtSigningKey(jwt.SigningKey);
 builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection("Jwt"));
 
 // Health checks
@@ -527,6 +522,15 @@ builder.Services.AddCors(options =>
 });
 
 var app = builder.Build();
+
+// Production host filtering: fail fast when the wildcard or an empty AllowedHosts
+// is used, so operators must explicitly configure the API hostname(s). The Host
+// Filtering middleware consumes the same AllowedHosts configuration.
+if (app.Environment.IsProduction())
+{
+    var allowedHosts = app.Configuration.GetSection("AllowedHosts").Get<string[]>() ?? Array.Empty<string>();
+    ProductionConfigValidator.ValidateProductionAllowedHosts(allowedHosts);
+}
 
 // Keep application record seeding separate from schema migration. Apply EF
 // migrations deliberately with `dotnet ef database update` before starting the API.

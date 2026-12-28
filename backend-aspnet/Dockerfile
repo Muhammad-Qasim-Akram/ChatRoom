@@ -12,5 +12,7 @@ WORKDIR /app
 COPY --from=build /app/publish .
 ENV ASPNETCORE_URLS=http://+:8080
 EXPOSE 8080
+# Run as the built-in non-root user provided by the .NET runtime image.
+USER app
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD curl -f http://localhost:8080/health/live || exit 1
 ENTRYPOINT ["dotnet", "ChatRoom.Api.dll"]
