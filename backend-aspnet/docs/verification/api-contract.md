@@ -914,6 +914,16 @@ Content-Type: application/json; charset=utf-8
 {"message":"if an account with that email exists, a notice has been sent"}
 ```
 
+**Existing account response (409 Conflict):**
+```http
+HTTP/1.1 409 Conflict
+Content-Type: application/json; charset=utf-8
+
+{"error":"email_taken"}
+```
+
+When the email already has an account, the existing-account notice email is still queued and a `SignupRequest` with `Outcome=ExistingAccountNotice` and no token is recorded, then `409 email_taken` is returned. This intentionally reveals account existence (enumeration tradeoff; rate limits apply and `CompleteSignupAsync` also returns `email_taken`).
+
 ---
 
 ### Signup Validate Success

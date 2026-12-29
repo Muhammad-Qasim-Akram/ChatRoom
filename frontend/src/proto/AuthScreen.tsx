@@ -221,8 +221,9 @@ export default function AuthScreen({ mode, token }: AuthScreenProps) {
     try {
       if (view === 'login') {
         const res = await loginUser({ username: (vals.lE ?? '').trim(), password: vals.lP ?? '' });
-        const profile = await getProfile(res.data.access);
-        login(profile.data, res.data, true);
+const profile = await getProfile(res.data.access);
+           clearSession();
+           login(profile.data, res.data, true);
         navigate('/rooms', { replace: true });
       } else if (view === 'reg') {
         const email = (vals.rE ?? '').trim().toLowerCase();
@@ -272,6 +273,7 @@ export default function AuthScreen({ mode, token }: AuthScreenProps) {
           window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
           setView('login');
           toast('Password updated. Sign in with your new password.');
+           clearSession();
         } catch (err) {
           const parsed = parseApiError(err, 'Could not reset your password. Try again.');
           if (parsed.code === 'token_invalid') {
