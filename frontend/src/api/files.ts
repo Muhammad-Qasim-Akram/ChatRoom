@@ -211,7 +211,8 @@ type HashWorkerMessage =
 function hashFile(file: File, onProgress?: (progress: number) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(
-      new URL('../workers/hash.worker.ts', import.meta.url)
+      new URL('../workers/hash.worker.ts', import.meta.url),
+      { type: 'module' }
     );
     worker.onmessage = (e: MessageEvent<HashWorkerMessage>) => {
       const d = e.data;
@@ -225,9 +226,9 @@ function hashFile(file: File, onProgress?: (progress: number) => void): Promise<
         reject(new Error(d.error));
       }
     };
-    worker.onerror = () => {
+    worker.onerror = (e) => {
       worker.terminate();
-      reject(new Error('hash worker error'));
+      reject(new Error(`hash worker error${e?.message ? `: ${e.message}` : ''}`));
     };
     worker.postMessage({ file });
   });
