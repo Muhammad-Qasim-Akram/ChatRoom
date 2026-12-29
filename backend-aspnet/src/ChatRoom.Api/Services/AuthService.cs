@@ -758,7 +758,7 @@ public class AuthService : IAuthService
             _db.SignupRequests.Add(requestRecord);
             await _db.SaveChangesAsync(ct);
 
-            return new SignupStartResponse { Message = "if an account with that email exists, a notice has been sent" };
+            throw new ApiErrorException(StatusCodes.Status409Conflict, "email_taken");
         }
 
         // No account exists - invalidate any earlier unused tokens for this email

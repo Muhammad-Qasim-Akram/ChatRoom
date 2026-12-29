@@ -63,7 +63,7 @@ public class SignupTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SignupStart_ExistingAccount_ReturnsIdentical200_AndQueuesNoticeEmail()
+    public async Task SignupStart_ExistingAccount_Returns409_AndQueuesNoticeEmail()
     {
         // Create an account first
         await _client.PostAsJsonAsync("/api/auth/register/", new
@@ -73,10 +73,10 @@ public class SignupTests : IAsyncLifetime
         _factory.EmailSender.Clear();
 
         var res = await _client.PostAsJsonAsync("/api/auth/signup/start", new { email = "existing@test.com" });
-        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-        
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+
         var body = await res.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal("if an account with that email exists, a notice has been sent", body.GetProperty("message").GetString());
+        Assert.Equal("email_taken", body.GetProperty("error").GetString());
         
         // Verify email was queued (notice email, not signup link)
         var emails = _factory.EmailSender.SentEmails;
