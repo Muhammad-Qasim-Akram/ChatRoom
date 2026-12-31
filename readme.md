@@ -146,7 +146,7 @@ EF Core over PostgreSQL, S3-compatible file storage, and LiveKit for calls.
 
 | Area | Technology |
 |---|---|
-| Frontend | React 18, TypeScript 5.9, react-router-dom 6, Axios |
+| Frontend | React 18, TypeScript 5.9, react-router-dom 7, Axios, Vite 6 |
 | Frontend media | `@ffmpeg/ffmpeg` + `@ffmpeg/util` (on-demand video compression), `hash-wasm` (upload hashing), `emoji-picker-element` (self-hosted data) |
 | Calls | LiveKit (`livekit-client`, `@livekit/components-react`) |
 | Backend | ASP.NET Core on .NET 10, EF Core, Swagger/OpenAPI (Development only) |
@@ -200,7 +200,7 @@ message DTO to the room. Clients also load history over REST
 ChatRoom/
 ├── readme.md                  # this file
 ├── docker-compose.yml         # local MinIO (S3-compatible storage)
-├── frontend/                  # React + TypeScript SPA (Create React App)
+├── frontend/                  # React + TypeScript SPA (Vite)
 │   ├── public/                # index.html, self-hosted emoji data + fonts
 │   └── src/
 │       ├── api/               # REST clients (auth, chat, files, calls)
@@ -224,7 +224,7 @@ ChatRoom/
 ## Prerequisites
 
 - .NET 10 SDK
-- Node.js 18+ (LTS) and npm
+- Node.js 22+ (LTS) and npm
 - PostgreSQL (local instance; database `chatapp_db`)
 - Docker (optional, for local MinIO file storage)
 - A LiveKit server for calls (local dev server or LiveKit Cloud)
@@ -530,6 +530,7 @@ Frontend (from `frontend/`):
 ```powershell
 npm run typecheck   # tsc --noEmit
 npm run lint        # eslint
+npm run test        # vitest
 npm run build       # production build
 ```
 
@@ -557,7 +558,7 @@ Useful references:
 | Task | Command |
 |---|---|
 | Frontend dev server | `cd frontend; npm start` (`:3000`) |
-| Frontend typecheck / lint / build | `npm run typecheck` · `npm run lint` · `npm run build` |
+| Frontend typecheck / lint / test / build | `npm run typecheck` · `npm run lint` · `npm test` · `npm run build` |
 | Backend API | `dotnet run --project backend-aspnet/src/ChatRoom.Api/ChatRoom.Api.csproj` (`:5086`) |
 | Backend tests | `dotnet test backend-aspnet/tests/ChatRoom.Tests/ChatRoom.Tests.csproj` |
 | Migration status / apply | `dotnet dotnet-ef migrations list` / `dotnet dotnet-ef database update` (from `backend-aspnet/`) |

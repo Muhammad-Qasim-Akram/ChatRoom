@@ -199,7 +199,7 @@ export default function RevealOverlay({
       }
     };
 
-    const start = () => {
+    const start = (retry = false) => {
       if (cancelled) return;
       const L = layout();
       if (!L) return;
@@ -224,18 +224,36 @@ export default function RevealOverlay({
       }
     };
 
+    // Start immediately so the intro never waits on fonts (which can hang in
+    // some browsers/deploys); re-fit once fonts settle for correct metrics.
+    start();
     Promise.all([
       document.fonts.load('700 190px "Schibsted Grotesk"'),
       document.fonts.load('700 190px "Bricolage Grotesque"'),
       document.fonts.ready,
     ])
-      .then(start)
-      .catch(start);
+      .then(() => {
+        if (!cancelled && !leavingRef.current) fit();
+      })
+      .catch(() => {
+        /* keep the initial playback */
+      });
+
+    // Hard fallback: never leave the intro stuck on screen.
+    const fallback = window.setTimeout(() => {
+      if (!doneRef.current) {
+        doneRef.current = true;
+        setDone(true);
+        onDone();
+      }
+    }, 12000);
+
     window.addEventListener('resize', fit);
     window.addEventListener('keydown', onKey);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(fallback);
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       window.removeEventListener('resize', fit);
       window.removeEventListener('keydown', onKey);
