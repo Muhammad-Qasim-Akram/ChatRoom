@@ -7,6 +7,7 @@ export default defineConfig({
     environment: 'jsdom',
     globals: true,
     include: ['src/**/*.test.{ts,tsx}'],
-    pool: 'threads',
+    // threads pool breaks Linux CI (undici "reading 'bind'" in workers); forks is safe there.
+    pool: process.env.CI ? 'forks' : 'threads',
   },
 });
