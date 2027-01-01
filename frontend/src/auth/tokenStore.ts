@@ -67,7 +67,7 @@ export const tokenStore = {
         storage.removeItem(REFRESH);
         storage.removeItem(USER);
       } catch {
-        /* ignore */
+        //this is just for the  u know what ignore it 
       }
     }
     emit(reason === 'expired' ? 'expired' : 'change');
