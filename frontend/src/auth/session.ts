@@ -47,7 +47,7 @@ async function doRefresh(failedAccess: string | null): Promise<string> {
 
 let inFlight: Promise<string> | null = null;
 
-/** One refresh at a time per tab, and one at a time across tabs (Web Locks). */
+/** One refresh at a time per tab, and one at a time across tabs*/
 export function refreshAccessToken(failedAccess: string | null): Promise<string> {
   if (!inFlight) {
     const run = () => doRefresh(failedAccess);
@@ -60,4 +60,4 @@ export function refreshAccessToken(failedAccess: string | null): Promise<string>
     });
   }
   return inFlight;
-}
+}2
