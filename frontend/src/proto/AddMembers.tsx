@@ -188,4 +188,5 @@ export function UserPlusIcon({ size = 20 }: { size?: number }) {
       <line x1="23" y1="11" x2="17" y2="11" />
     </svg>
   );
+  
 }
